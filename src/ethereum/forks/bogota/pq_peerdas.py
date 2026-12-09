@@ -9,7 +9,7 @@ not the incompatible, unmerged proof-frame aggregation update.
 """
 
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, cast, final
 
 from ethereum_rlp import rlp
 from ethereum_types.bytes import Bytes, Bytes0, Bytes32
@@ -38,6 +38,7 @@ Dependency = tuple[int, bytes, bytes]
 Verifier = Callable[[bytes, bytes, bytes], bool]
 
 
+@final
 @dataclass(frozen=True)
 class BlobTransaction:
     """
@@ -79,6 +80,7 @@ class BlobTransaction:
         return len(self.blob_commitments) * GAS_PER_BLOB
 
 
+@final
 @dataclass(frozen=True)
 class BlobFrameWire:
     """Decode modern frame fields while admitting the dependency mode."""
@@ -91,6 +93,7 @@ class BlobFrameWire:
     data: Bytes
 
 
+@final
 @dataclass(frozen=True)
 class BlobEnvelopeWire:
     """Decode the modern RLP envelope with full fixed-width roots."""
@@ -132,7 +135,13 @@ def decode_blob_transaction(data: bytes) -> BlobTransaction:
     for frame in envelope.frames:
         if frame.mode not in (0, 1, 2, 3, 5):
             raise ValueError("unsupported frame mode")
-        mode = Uint(5) if frame.mode == 5 else FrameMode(frame.mode)
+        # The serialization projection admits an extension outside the native
+        # enum; it must never enter the baseline validator or executor.
+        mode = (
+            cast(FrameMode, Uint(5))
+            if frame.mode == 5
+            else FrameMode(frame.mode)
+        )
         frames.append(
             Frame(
                 mode,
@@ -175,7 +184,7 @@ def dependencies(tx: BlobTransaction, key: bytes) -> tuple[Dependency, ...]:
             or frame.flags
             or frame.value
             or frame.gas_limits.state
-            or (i and tx.encoding.frames[i - 1].flags & 4)
+            or (i and tx.encoding.frames[i - 1].flags & FrameFlag.ATOMIC_BATCH)
         ):
             raise ValueError("invalid dependency frame context")
         data = bytes(frame.data)
@@ -203,6 +212,7 @@ def dependencies(tx: BlobTransaction, key: bytes) -> tuple[Dependency, ...]:
     return tuple(sorted(result))
 
 
+@final
 @dataclass(frozen=True)
 class BatchProof:
     """Carry an ordered batch and an externally verified guest witness."""
@@ -241,7 +251,7 @@ def validate_payload(
         width(commitment, 32)
     if len(set(commitments)) != len(commitments):
         raise ValueError("duplicate bid commitments")
-    required = set()
+    required: set[Dependency] = set()
     for tx in transactions:
         if not isinstance(tx, BlobTransaction):
             raise ValueError("legacy blob transaction after fork")
@@ -250,7 +260,7 @@ def validate_payload(
             raise ValueError("missing payload commitment")
     if sum(tx.blob_gas() for tx in transactions) > max_blob_gas:
         raise ValueError("transaction-reference blob gas limit")
-    covered = set()
+    covered: set[Dependency] = set()
     for batch in batches:
         if (
             not batch.roots

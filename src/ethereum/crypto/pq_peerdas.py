@@ -96,7 +96,7 @@ def symbol_multiply(a: int, b: int) -> int:
 @lru_cache(maxsize=16)
 def constants(count: int) -> tuple[int, ...]:
     """Return the subspace-polynomial normalizers."""
-    result = []
+    result: list[int] = []
     for j in range(count):
         value = 1 << j
         for c in result:
@@ -159,7 +159,8 @@ def inverse_batch(values: list[int]) -> list[int]:
 
 
 def recover(cells: dict[int, bytes]) -> bytes:
-    """Recover the fixed codeword from any half of its aligned cells.
+    """
+    Recover the fixed codeword from any half of its aligned cells.
 
     Each cell is interpolated on its low subspace. Each low-basis
     coefficient is then a polynomial of degree below half the column
