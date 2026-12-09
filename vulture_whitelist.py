@@ -190,3 +190,12 @@ protected
 # packages/testing/src/execution_testing/evm_tools/tests/ - pytest
 # marker magic variable
 pytestmark
+
+# PQ PeerDAS overlay public entry points are exercised by the isolated
+# cross-repository integration harness, outside Vulture's scan roots.
+path_root
+verify_relation
+transaction_hash
+blobhash
+decode_blob_transaction
+validate_payload
