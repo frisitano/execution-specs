@@ -253,14 +253,8 @@ def apply_new_parent(
 
 
 def count_blobs(txs: List[Transaction]) -> int:
-    """Return number of blobs in a list of transactions."""
-    return sum(
-        [
-            len(tx.blob_versioned_hashes)
-            for tx in txs
-            if tx.blob_versioned_hashes is not None
-        ]
-    )
+    """Count references, including repeated PQ roots, for blob gas."""
+    return len(Transaction.list_blob_versioned_hashes(txs))
 
 
 def rejected_transactions_accessed_addresses(
@@ -411,6 +405,9 @@ BLOCK_EXCEPTION_TYPE = (
 class Block(Header):
     """Block type used to describe block properties in test specs."""
 
+    blob_commitments: List[Hash] | None = None
+    """Authenticated Engine bid roots; external to the block header/body."""
+
     header_verify: Header | None = None
     # If set, the block header will be verified against the specified values.
     rlp_modifier: Header | None = None
@@ -545,6 +542,7 @@ class Block(Header):
         specific block.
         """
         new_env_values: Dict[str, Any] = {}
+        new_env_values["blob_commitments"] = self.blob_commitments
 
         """
         Values that need to be set in the environment and are `None` for this
@@ -709,6 +707,7 @@ class BuiltBlock(CamelModel):
                 if self.header.dependency_proof_hash is not None
                 else None
             ),
+            blob_commitments=self.env.blob_commitments,
             fork=self.fork,
         ).with_rlp(txs=self.txs)
 
@@ -717,6 +716,7 @@ class BuiltBlock(CamelModel):
                 rlp=fixture_block.rlp,
                 expect_exception=self.expected_exception,
                 dependency_proof=fixture_block.dependency_proof,
+                blob_commitments=fixture_block.blob_commitments,
                 rlp_decoded=(
                     None
                     if BlockException.RLP_STRUCTURES_ENCODING
@@ -1349,7 +1349,10 @@ class BlockchainTest(BaseTest):
                 {d for tx in txs for d in tx.stripped_dependencies()}
             )
             block_deps_hash = Bytes(
-                b"".join(msg + key for msg, key in block_dependencies)
+                b"".join(
+                    scheme.to_bytes(32, "big") + msg + key
+                    for scheme, msg, key in block_dependencies
+                )
             ).keccak256()
             t8n_deps_hash = transition_tool_output.result.block_deps_hash
             if not any(tx.error for tx in txs) and t8n_deps_hash is not None:

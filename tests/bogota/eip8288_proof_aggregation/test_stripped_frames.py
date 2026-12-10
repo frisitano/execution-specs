@@ -157,7 +157,12 @@ def test_dependency_order(
         pre,
         [lean_proof(small, DIGESTS[1]), lean_proof(large, DIGESTS[0])],
     )
-    digest = Hash(Bytes(first[0] + first[1] + last[0] + last[1]).keccak256())
+    scheme = (0x10).to_bytes(32, "big")
+    digest = Hash(
+        Bytes(
+            scheme + first[0] + first[1] + scheme + last[0] + last[1]
+        ).keccak256()
+    )
     blockchain_test(
         pre=pre,
         blocks=[Block(txs=[tx], header_verify=Header(block_deps_hash=digest))],

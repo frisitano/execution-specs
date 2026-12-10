@@ -73,7 +73,7 @@ def frame_tx(*frames: Frame) -> FrameTransaction:
         fees=TransactionFees(
             max_fee=Uint(10**18), max_priority_fee_per_gas=Uint(1)
         ),
-        blob_versioned_hashes=(),
+        blob_commitments=(),
     )
 
 

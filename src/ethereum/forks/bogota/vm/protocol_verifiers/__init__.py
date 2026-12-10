@@ -36,3 +36,7 @@ def address_key(address: Bytes) -> Bytes:
     Return the 32-byte `key` naming the 20-byte `address`, left-padded.
     """
     return left_pad_zero_bytes(address, 32)
+
+
+# Experimental fork-local assignment, not an upstream allocation.
+LEANDA_VERIFIER_ADDRESS = hex_to_address("0x81a4")

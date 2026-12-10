@@ -173,6 +173,7 @@ class Environment(EnvironmentGeneric[ZeroPaddedHexNumber]):
     parent_excess_blob_gas: ZeroPaddedHexNumber | None = Field(None)
     parent_slot_number: ZeroPaddedHexNumber | None = Field(None)
     parent_beacon_block_root: Hash | None = Field(None)
+    blob_commitments: List[Hash] | None = Field(None)
 
     block_hashes: Dict[ZeroPaddedHexNumber, Hash] = Field(default_factory=dict)
     ommers: List[Hash] = Field(default_factory=list)

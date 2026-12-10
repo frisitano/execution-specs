@@ -654,6 +654,9 @@ def validate_transaction(tx: Transaction, sender: Address) -> IntrinsicGasCost:
     [EIP-7825]: https://eips.ethereum.org/EIPS/eip-7825
     [EIP-8037]: https://eips.ethereum.org/EIPS/eip-8037
     """  # noqa: E501
+    if isinstance(tx, BlobTransaction):
+        raise TransactionTypeError("legacy KZG blob transactions are disabled")
+
     from ..vm.gas import GasCosts
     from ..vm.interpreter import MAX_INIT_CODE_SIZE
 

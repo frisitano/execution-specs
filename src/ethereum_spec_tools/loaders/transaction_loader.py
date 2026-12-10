@@ -141,6 +141,16 @@ class TransactionLoad:
             for blob_hash in self.raw.get("blobVersionedHashes")
         ]
 
+    def json_to_blob_commitments(self) -> List[Bytes32]:
+        """Read full Merkle roots without interpreting their first byte."""
+        if self.raw.get("blobVersionedHashes"):
+            raise ValueError(
+                "post-quantum frames require full blob commitments"
+            )
+        return [
+            hex_to_hash(root) for root in self.raw.get("blobCommitments", [])
+        ]
+
     def json_to_sender(self) -> Any:
         """Get the explicit sender address of a frame transaction."""
         return self.fork.hex_to_address(self.raw.get("sender"))

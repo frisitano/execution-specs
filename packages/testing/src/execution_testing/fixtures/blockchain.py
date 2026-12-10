@@ -1041,6 +1041,8 @@ class FixtureBlockBase(CamelModel):
             "client receives it in the execution payload."
         ),
     )
+    blob_commitments: List[Hash] | None = None
+    """Authenticated Engine roots, supplied separately from the block RLP."""
     fork: Fork | None = Field(None, exclude=True)
 
     @computed_field(alias="blocknumber")  # type: ignore[prop-decorator]
@@ -1089,6 +1091,7 @@ class FixtureConfig(CamelModel):
 class InvalidFixtureBlock(CamelModel):
     """Representation of an invalid Ethereum block within a test Fixture."""
 
+    blob_commitments: List[Hash] | None = None
     rlp: Bytes
     expect_exception: ExceptionInstanceOrList
     rlp_decoded: FixtureBlockBase | None = Field(None, alias="rlp_decoded")

@@ -787,6 +787,7 @@ class TransactionGeneric(BaseModel, Generic[NumberBoundTypeVar]):
     access_list: List[AccessList] | None = None
     max_fee_per_blob_gas: NumberBoundTypeVar | None = None
     blob_versioned_hashes: Sequence[Hash] | None = None
+    blob_commitments: Sequence[Hash] | None = None
 
     v: NumberBoundTypeVar = Field(0)  # type: ignore
     r: NumberBoundTypeVar = Field(0)  # type: ignore
@@ -1190,6 +1191,11 @@ class Transaction(
                 "max_priority_fee_per_gas must be None"
             )
 
+        if self.frames is None:
+            assert self.blob_commitments is None, (
+                "blob commitments require frame transactions"
+            )
+
         if self.ty == 3 and self.max_fee_per_blob_gas is None:
             self.max_fee_per_blob_gas = HexNumber(1)
             self.model_fields_set.remove("max_fee_per_blob_gas")
@@ -1206,8 +1212,11 @@ class Transaction(
             if self.max_fee is None:
                 self.max_fee = HexNumber(TransactionDefaults.max_fee)
                 self.model_fields_set.remove("max_fee")
-            if self.blob_versioned_hashes is None:
-                self.blob_versioned_hashes = []
+            if self.blob_commitments is None:
+                self.blob_commitments = []
+            assert not self.blob_versioned_hashes, (
+                "post-quantum frames carry full roots"
+            )
         else:
             assert self.max_fee is None, "max_fee must be None"
             assert self.nonce_keys is None, "nonce_keys must be None"
@@ -1278,13 +1287,13 @@ class Transaction(
         assert self.frames is not None
         return [frame.signing_form() for frame in self.frames]
 
-    def stripped_dependencies(self) -> List[Tuple[bytes, bytes]]:
+    def stripped_dependencies(self) -> List[Tuple[int, bytes, bytes]]:
         """
         Return the `(msg, key)` of each proof frame the block carries
         stripped, its zero `msg` resolved to the canonical signature hash,
         whether or not the frame is valid.
         """
-        dependencies: List[Tuple[bytes, bytes]] = []
+        dependencies: List[Tuple[int, bytes, bytes]] = []
         for frame in self.frames or []:
             if not frame.strip and frame.stripped_proof_length is None:
                 continue
@@ -1292,9 +1301,10 @@ class Transaction(
                 continue
             claim = bytes(frame.proof_claim)
             msg = claim[32:]
-            if msg == bytes(32):
+            is_da = frame.target == Address(0x81A4)
+            if not is_da and msg == bytes(32):
                 msg = bytes(self.rlp_signing_bytes().keccak256())
-            dependencies.append((msg, claim[:32]))
+            dependencies.append((0x12 if is_da else 0x10, msg, claim[:32]))
         return dependencies
 
     def stripped_witnesses(self) -> List[Tuple[bytes, bytes, bytes]]:
@@ -1307,6 +1317,10 @@ class Transaction(
         for frame in self.frames or []:
             if not frame.strip:
                 continue
+            if frame.target == Address(0x81A4):
+                raise NotImplementedError(
+                    "supply a LeanDA-capable dependency proof"
+                )
             key = bytes(frame.proof_claim[:32])
             msg = bytes(frame.proof_claim[32:])
             if msg == bytes(32):
@@ -1850,7 +1864,7 @@ class Transaction(
                 "sender",
                 "signing_frames",
                 "fees",
-                "blob_versioned_hashes",
+                "blob_commitments",
             ]
         elif self.ty == 4:
             # EIP-7702: https://eips.ethereum.org/EIPS/eip-7702
@@ -1978,11 +1992,14 @@ class Transaction(
         if self.frames is None:
             return encoded.keccak256()
         payload = eth_rlp.decode(encoded[1:])
+        assert isinstance(payload, list)
         frames = payload[self.get_rlp_fields().index("frames")]
+        assert isinstance(frames, list)
         for frame, wire in zip(self.frames, frames, strict=True):
+            assert isinstance(wire, list)
             if (
                 int(frame.mode) == FrameMode.PROOF
-                and frame.target == LEANSPHINCS_VERIFIER
+                and frame.target in (LEANSPHINCS_VERIFIER, Address(0x81A4))
                 and int(frame.flags) == 0
             ):
                 length = (
@@ -2029,7 +2046,15 @@ class Transaction(
             blob_versioned_hash
             for tx in input_txs
             if tx.blob_versioned_hashes is not None
-            for blob_versioned_hash in tx.blob_versioned_hashes
+            or tx.blob_commitments is not None
+            for blob_versioned_hash in (
+                [
+                    Hash(b"\x02" + bytes(root)[1:])
+                    for root in tx.blob_commitments
+                ]
+                if tx.blob_commitments is not None
+                else tx.blob_versioned_hashes or []
+            )
         ]
 
     @staticmethod
