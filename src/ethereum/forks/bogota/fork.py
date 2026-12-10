@@ -12,10 +12,10 @@ Entry point for the Ethereum specification.
 """
 
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple, final
+from typing import List, Optional, Tuple, final
 
 from ethereum_rlp import rlp
-from ethereum_types.bytes import Bytes, Bytes0, Bytes32
+from ethereum_types.bytes import Bytes, Bytes0
 from ethereum_types.frozen import slotted_freezable
 from ethereum_types.numeric import U64, U256, Uint, ulen
 
@@ -40,11 +40,6 @@ from .block_access_lists import (
 )
 from .blocks import Block, Header, Log, Receipt, Withdrawal, encode_receipt
 from .bloom import logs_bloom
-from .data_availability import (
-    BlobCommitmentsUnavailable,
-    requires_blob_context,
-    validate_payload_blob_commitments,
-)
 from .dependency_proof import validate_dependency_proof
 from .exceptions import WrongChainIdError
 from .fork_types import Authorization, BlockAccessIndex, ExecutionGas, StateGas
@@ -237,7 +232,6 @@ def state_transition(
     chain: BlockChain,
     block: Block,
     dependency_proof: Optional[Bytes] = None,
-    blob_commitments: Optional[Sequence[Bytes32]] = None,
 ) -> None:
     """
     Attempts to apply a block to an existing block chain.
@@ -259,8 +253,6 @@ def state_transition(
         History and current state.
     block :
         Block to apply to `chain`.
-    blob_commitments :
-        Full roots from the authenticated consensus bid, if available.
     dependency_proof :
         The [EIP-8288] dependency proof received with the block in its
         execution payload, or `None` if none was received.
@@ -268,17 +260,6 @@ def state_transition(
     [EIP-8288]: https://eips.ethereum.org/EIPS/eip-8288
 
     """
-    if blob_commitments is not None:
-        validate_payload_blob_commitments(
-            [decode_transaction(tx) for tx in block.transactions],
-            blob_commitments,
-        )
-    elif any(
-        isinstance(tx, FrameTransaction) and requires_blob_context(tx)
-        for tx in map(decode_transaction, block.transactions)
-    ):
-        raise BlobCommitmentsUnavailable
-
     chain_context = ChainContext(
         chain_id=chain.chain_id,
         block_hashes=get_last_256_block_hashes(chain),
@@ -286,7 +267,7 @@ def state_transition(
     )
 
     block_diff = execute_block(
-        block, chain.state, chain_context, dependency_proof, blob_commitments
+        block, chain.state, chain_context, dependency_proof
     )
 
     apply_changes_to_state(chain.state, block_diff)
@@ -302,7 +283,6 @@ def execute_block(
     pre_state: State,
     chain_context: ChainContext,
     dependency_proof: Optional[Bytes] = None,
-    blob_commitments: Optional[Sequence[Bytes32]] = None,
 ) -> BlockDiff:
     """
     Execute a block and validate the resulting roots against the header.
@@ -317,8 +297,6 @@ def execute_block(
         Pre-execution state provider.
     chain_context :
         Chain context that the block may need during execution.
-    blob_commitments :
-        Full roots from the authenticated consensus bid, if available.
     dependency_proof :
         The [EIP-8288] dependency proof received with the block, or
         `None` if none was received.
@@ -331,15 +309,6 @@ def execute_block(
     [EIP-8288]: https://eips.ethereum.org/EIPS/eip-8288
 
     """
-    decoded = [decode_transaction(tx) for tx in block.transactions]
-    if blob_commitments is not None:
-        validate_payload_blob_commitments(decoded, blob_commitments)
-    elif any(
-        isinstance(tx, FrameTransaction) and requires_blob_context(tx)
-        for tx in decoded
-    ):
-        raise BlobCommitmentsUnavailable
-
     if len(rlp.encode(block)) > MAX_RLP_BLOCK_SIZE:
         raise InvalidBlock("Block rlp size exceeds MAX_RLP_BLOCK_SIZE")
 
@@ -365,7 +334,6 @@ def execute_block(
         parent_beacon_block_root=block.header.parent_beacon_block_root,
         block_access_list_builder=BlockAccessListBuilder(),
         slot_number=block.header.slot_number,
-        blob_commitments=blob_commitments,
     )
 
     block_output = apply_body(
@@ -882,14 +850,6 @@ def apply_body(
         The block output for the current block.
 
     """
-    decoded = [decode_transaction(tx) for tx in transactions]
-    if block_env.blob_commitments is not None:
-        validate_payload_blob_commitments(decoded, block_env.blob_commitments)
-    elif any(
-        isinstance(tx, FrameTransaction) and requires_blob_context(tx)
-        for tx in decoded
-    ):
-        raise BlobCommitmentsUnavailable
     block_output = vm.BlockOutput()
 
     process_unchecked_system_transaction(

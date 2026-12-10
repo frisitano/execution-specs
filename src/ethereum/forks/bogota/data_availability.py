@@ -63,8 +63,9 @@ def validate_payload_blob_commitments(
     """
     Check the authenticated consensus bid's full root collection.
 
-    This is the experimental Engine boundary, not an ordered versioned-hash
-    comparison. Execution and dependency-proof validation remain required.
+    Call this at the Engine/payload boundary before native execution.
+    The bid roots are not part of the execution environment. Execution and
+    dependency-proof validation remain required.
     """
     if any(len(root) != 32 for root in blob_commitments):
         raise InvalidBlock("invalid payload blob commitment width")
@@ -92,15 +93,3 @@ def validate_payload_blob_commitments(
                 raise InvalidBlock(
                     "transaction root is absent from the authenticated bid"
                 )
-
-
-class BlobCommitmentsUnavailable(EthereumException):
-    """The authenticated consensus bid roots are unavailable."""
-
-
-def requires_blob_context(tx: FrameTransaction) -> bool:
-    """Require bid roots for both blob references and extra LeanDA claims."""
-    return bool(tx.blob_commitments) or any(
-        frame.mode == FrameMode.PROOF and frame.to == LEANDA_VERIFIER_ADDRESS
-        for frame in tx.frames
-    )

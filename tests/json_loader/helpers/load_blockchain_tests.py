@@ -10,7 +10,6 @@ import pytest
 from _pytest.config import Config
 from ethereum_rlp import rlp
 from ethereum_rlp.exceptions import RLPException
-from ethereum_types.bytes import Bytes32
 from ethereum_types.numeric import U64, U256, Uint
 from execution_testing.fixtures.blockchain import FixtureHeader
 from execution_testing.forks import get_forks, get_transition_forks
@@ -142,18 +141,7 @@ def add_block_to_chain(
     assert rlp.encode(block) == block_rlp
 
     # EIP-8288: the dependency proof travels outside the block RLP.
-    if "blobCommitments" in json_block:
-        roots = [
-            Bytes32(hex_to_bytes(root))
-            for root in json_block["blobCommitments"]
-        ]
-        proof = (
-            hex_to_bytes(json_block["dependencyProof"])
-            if "dependencyProof" in json_block
-            else None
-        )
-        load.fork.state_transition(chain, block, proof, blob_commitments=roots)
-    elif "dependencyProof" in json_block:
+    if "dependencyProof" in json_block:
         proof = hex_to_bytes(json_block["dependencyProof"])
         load.fork.state_transition(chain, block, proof)
     elif not mock_pow:

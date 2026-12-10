@@ -405,9 +405,6 @@ BLOCK_EXCEPTION_TYPE = (
 class Block(Header):
     """Block type used to describe block properties in test specs."""
 
-    blob_commitments: List[Hash] | None = None
-    """Authenticated Engine bid roots; external to the block header/body."""
-
     header_verify: Header | None = None
     # If set, the block header will be verified against the specified values.
     rlp_modifier: Header | None = None
@@ -542,7 +539,6 @@ class Block(Header):
         specific block.
         """
         new_env_values: Dict[str, Any] = {}
-        new_env_values["blob_commitments"] = self.blob_commitments
 
         """
         Values that need to be set in the environment and are `None` for this
@@ -707,7 +703,6 @@ class BuiltBlock(CamelModel):
                 if self.header.dependency_proof_hash is not None
                 else None
             ),
-            blob_commitments=self.env.blob_commitments,
             fork=self.fork,
         ).with_rlp(txs=self.txs)
 
@@ -716,7 +711,6 @@ class BuiltBlock(CamelModel):
                 rlp=fixture_block.rlp,
                 expect_exception=self.expected_exception,
                 dependency_proof=fixture_block.dependency_proof,
-                blob_commitments=fixture_block.blob_commitments,
                 rlp_decoded=(
                     None
                     if BlockException.RLP_STRUCTURES_ENCODING

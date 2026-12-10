@@ -89,12 +89,11 @@ def test_native_blobhash_with_assumed_guest_api(
     )
     blockchain_test(
         pre=pre,
-        genesis_environment=Environment(blob_commitments=[ROOT]),
+        genesis_environment=Environment(),
         blocks=[
             Block(
                 txs=[tx],
                 dependency_proof=PROOF if valid_proof else PROOF + b"x",
-                blob_commitments=[ROOT],
                 exception=None
                 if valid_proof
                 else BlockException.INVALID_DEPENDENCY_PROOF,

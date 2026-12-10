@@ -16,11 +16,13 @@ changing the wire commitment. Repeated references are retained and charged;
 there are at most six references per transaction. Legacy type-three KZG
 transactions are rejected by post-fork native validation.
 
-The native state-transition entry accepts an optional authenticated
-`blob_commitments` collection from the consensus bid. A blob-carrying block
-requires this context. Membership is checked with full roots, independently
-of collection order. Execution, fee accounting and dependency-proof validation
-remain required. No public Engine method version is assigned by this delta.
+Authenticated consensus-bid roots are checked at the Engine/payload boundary
+with `validate_payload_blob_commitments`, independently of collection order.
+They are not fields of the native execution environment or block fixtures.
+Native execution retains transaction roots, LeanDA claim coverage, fee accounting
+and aggregate-proof validation. The adapter checks membership before calling
+`state_transition(chain, block, dependency_proof)`; no public Engine version
+is assigned by this delta.
 
 The testing framework's transaction model, native JSON loader, signing fields
 and EIP mixin construct this format directly; there is no parallel transaction

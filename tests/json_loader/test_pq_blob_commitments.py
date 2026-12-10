@@ -9,8 +9,10 @@ from ethereum_types.bytes import Bytes, Bytes0, Bytes32
 from ethereum_types.numeric import U64, U256, Uint
 
 from ethereum.exceptions import InvalidBlock
+from ethereum.forks.bogota.data_availability import (
+    validate_payload_blob_commitments,
+)
 from ethereum.forks.bogota.exceptions import BlobCountExceededError
-from ethereum.forks.bogota.fork import validate_payload_blob_commitments
 from ethereum.forks.bogota.transactions import decode_transaction
 from ethereum.forks.bogota.transactions.frame_transaction import (
     Frame,
@@ -102,39 +104,23 @@ def test_blob_execution_fails_closed_without_leanda_backend() -> None:
         validate_blob_dependencies(transaction((Bytes32(b"\x42" * 32),)))
 
 
-def test_native_body_and_frame_guards_precede_execution() -> None:
-    """Enforce bid context at both native execution entry points."""
-    from ethereum.forks.bogota import fork, vm
+def test_native_execution_requires_claims_without_bid_environment() -> None:
+    """Keep DA admission in execution without importing consensus context."""
+    from ethereum.forks.bogota import vm
     from ethereum.forks.bogota.data_availability import (
-        BlobCommitmentsUnavailable,
         DataAvailabilityProofUnavailable,
     )
     from ethereum.forks.bogota.frame_processing import (
         process_frame_transaction,
     )
 
-    root = Bytes32(b"\x42" * 32)
-    tx = transaction((root,))
-    # Guard failures must precede reads of state, fees, header or account data.
+    assert "blob_commitments" not in vm.BlockEnvironment.__dataclass_fields__
     env = vm.BlockEnvironment(
         **{
             item.name: Mock(name=item.name)
             for item in fields(vm.BlockEnvironment)
         }
     )
-    block = Mock(transactions=(Bytes(b"\x06" + rlp.encode(tx)),))
-    with pytest.raises(BlobCommitmentsUnavailable):
-        fork.execute_block(block, None, None)
-    env.blob_commitments = None
-    with pytest.raises(BlobCommitmentsUnavailable):
-        fork.apply_body(env, (Bytes(b"\x06" + rlp.encode(tx)),), ())
-    with pytest.raises(BlobCommitmentsUnavailable):
-        process_frame_transaction(env, vm.BlockOutput(), tx, Uint(0))
-    env.blob_commitments = ()
-    with pytest.raises(InvalidBlock):
-        fork.apply_body(env, (Bytes(b"\x06" + rlp.encode(tx)),), ())
-    with pytest.raises(InvalidBlock):
-        process_frame_transaction(env, vm.BlockOutput(), tx, Uint(0))
-    env.blob_commitments = (root,)
+    tx = transaction((Bytes32(b"\x42" * 32),))
     with pytest.raises(DataAvailabilityProofUnavailable):
         process_frame_transaction(env, vm.BlockOutput(), tx, Uint(0))

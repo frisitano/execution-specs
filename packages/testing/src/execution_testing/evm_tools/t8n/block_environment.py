@@ -93,12 +93,6 @@ def build_block_environment(
             U64(int(slot_number)) if slot_number is not None else None
         )
 
-    if fork.has_blob_commitments:
-        kw_arguments["blob_commitments"] = (
-            None
-            if env.blob_commitments is None
-            else tuple(Hash32(root) for root in env.blob_commitments)
-        )
     return fork.BlockEnvironment(**kw_arguments)
 
 
