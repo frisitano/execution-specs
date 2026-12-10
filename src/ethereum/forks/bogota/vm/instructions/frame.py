@@ -20,6 +20,8 @@ from ...transactions.frame_transaction import (
     APPROVE_SCOPE_MASK,
     FrameFlag,
     FrameMode,
+    frame_bytes,
+    frame_data_length,
     proves_claim,
     resolve_frame_target,
 )
@@ -193,7 +195,7 @@ def readable_frame_data(
     frame = tx.frames[int(frame_index)]
     if frame.mode == FrameMode.PROOF:
         raise InvalidParameter("proof frame data is not readable")
-    return frame.data
+    return frame_bytes(frame)
 
 
 def framedataload(evm: Evm) -> None:
@@ -293,7 +295,7 @@ def frameparam(evm: Evm) -> None:
     elif param == FrameParameter.FLAGS:
         value = U256(frame.flags)
     elif param == FrameParameter.DATA_LENGTH:
-        value = U256(len(frame.data))
+        value = U256(frame_data_length(frame))
     elif param == FrameParameter.STATUS:
         if frame_index >= U256(frame_context.current_frame_index):
             raise InvalidParameter(

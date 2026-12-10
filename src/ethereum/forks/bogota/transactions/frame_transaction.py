@@ -12,7 +12,7 @@ verifier before any other frame executes.
 [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
 """  # noqa: E501
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import STRICT
 from typing import TYPE_CHECKING, Final, Tuple, final
 
@@ -22,6 +22,7 @@ from ethereum_types.enum import UintEnum, UintFlag
 from ethereum_types.frozen import slotted_freezable
 from ethereum_types.numeric import U64, U256, Uint, ulen
 
+from ethereum.crypto import lean_sphincs
 from ethereum.crypto.hash import Hash32, keccak256
 from ethereum.exceptions import NonceOverflowError
 from ethereum.state import Address
@@ -238,6 +239,36 @@ class GasLimits:
 @final
 @slotted_freezable
 @dataclass
+class StrippedProof:
+    """
+    The `data` of a stripped [`PROOF`][p] frame: the frame's claim and the
+    length of the proof the block's [EIP-8288] dependency proof stands in
+    for.
+
+    It is the form [`compute_frame_signature_hash`][cfsh] elides the frame
+    to, an RLP list where an unstripped frame carries a byte string, so the
+    signature hash, the intrinsic gas and the frame's execution do not
+    depend on whether its proof is inline.
+
+    [EIP-8288]: https://eips.ethereum.org/EIPS/eip-8288
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [cfsh]: ref:ethereum.forks.bogota.transactions.frame_transaction.compute_frame_signature_hash
+    """  # noqa: E501
+
+    claim: Bytes
+    """
+    The frame's claim, `key || msg`.
+    """
+
+    proof_length: Uint
+    """
+    Length, in bytes, of the stripped proof.
+    """
+
+
+@final
+@slotted_freezable
+@dataclass
 class Frame:
     """
     Unit of execution defined in a [`FrameTransaction`][ft].
@@ -275,11 +306,18 @@ class Frame:
     [s]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameTransaction.sender
     """  # noqa: E501
 
-    data: Bytes
+    data: Bytes | StrippedProof
     """
     The data payload of the frame, which can be used to call functions on
     contracts.
-    """
+
+    Only a [`PROOF`][p] frame an [EIP-8288] dependency proof covers carries
+    a [`StrippedProof`][sp] instead.
+
+    [EIP-8288]: https://eips.ethereum.org/EIPS/eip-8288
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    [sp]: ref:ethereum.forks.bogota.transactions.frame_transaction.StrippedProof
+    """  # noqa: E501
 
 
 @final
@@ -380,6 +418,102 @@ def resolve_frame_target(tx: FrameTransaction, frame: Frame) -> Address:
     return frame.to
 
 
+def count_proof_frames(tx: FrameTransaction) -> Uint:
+    """
+    Count the transaction's [`PROOF`][p] frames, which are its first
+    frames.
+
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    """  # noqa: E501
+    count = Uint(0)
+    for frame in tx.frames:
+        if frame.mode != FrameMode.PROOF:
+            break
+        count += Uint(1)
+    return count
+
+
+def is_stripped(frame: Frame) -> bool:
+    """
+    Check whether a frame's proof is stripped, leaving a
+    [`StrippedProof`][sp] in its `data`.
+
+    [sp]: ref:ethereum.forks.bogota.transactions.frame_transaction.StrippedProof
+    """  # noqa: E501
+    return isinstance(frame.data, StrippedProof)
+
+
+def is_aggregatable(frame: Frame) -> bool:
+    """
+    Check whether EIP-8288 aggregates this leanSPHINCS proof frame.
+
+    Current Bogota proof frames have no proof-read/commit flags and use
+    protocol verifiers. Aggregation changes neither claim-only execution
+    semantics nor the fixed protocol-verifier charge.
+    """
+    from ..vm.protocol_verifiers import LEANSPHINCS_VERIFIER_ADDRESS
+
+    return (
+        frame.mode == FrameMode.PROOF
+        and frame.to == LEANSPHINCS_VERIFIER_ADDRESS
+        and frame.flags == FrameFlag(0)
+    )
+
+
+def frame_claim(frame: Frame) -> Bytes:
+    """
+    Return the claim leading a [`PROOF`][p] frame's data, `key || msg`,
+    whether or not its proof is stripped.
+
+    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
+    """  # noqa: E501
+    if isinstance(frame.data, StrippedProof):
+        return frame.data.claim
+    return frame.data[0:PROOF_CLAIM_LENGTH]
+
+
+def frame_data_length(frame: Frame) -> Uint:
+    """
+    Return the length of a frame's data, counting a stripped proof at the
+    length its [`StrippedProof`][sp] declares.
+
+    [sp]: ref:ethereum.forks.bogota.transactions.frame_transaction.StrippedProof
+    """  # noqa: E501
+    if isinstance(frame.data, StrippedProof):
+        return ulen(frame.data.claim) + frame.data.proof_length
+    return ulen(frame.data)
+
+
+def frame_bytes(frame: Frame) -> Bytes:
+    """
+    Return the data of a frame whose proof is not stripped.
+    """
+    assert isinstance(frame.data, Bytes)
+    return frame.data
+
+
+def compute_frame_transaction_id(tx: FrameTransaction) -> Hash32:
+    """
+    Compute the consensus hash of a frame transaction, its `tx-id`: the
+    hash of its encoding with every aggregatable proof stripped.
+
+    The `tx-id` identifies the transaction whichever of its aggregatable
+    proofs a block or a peer carries inline. Defined by [EIP-8288].
+
+    [EIP-8288]: https://eips.ethereum.org/EIPS/eip-8288
+    """
+    frames = []
+    for frame in tx.frames:
+        if is_aggregatable(frame) and isinstance(frame.data, Bytes):
+            stripped = StrippedProof(
+                claim=frame.data[0:PROOF_CLAIM_LENGTH],
+                proof_length=ulen(frame.data[PROOF_CLAIM_LENGTH:]),
+            )
+            frame = replace(frame, data=stripped)
+        frames.append(frame)
+    return keccak256(b"\x06" + rlp.encode(replace(tx, frames=tuple(frames))))
+
+
 def resolve_claim(
     frame: Frame, signature_hash: Hash32
 ) -> Tuple[Bytes32, Bytes32, Bytes]:
@@ -389,9 +523,10 @@ def resolve_claim(
 
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
     """  # noqa: E501
-    key = Bytes32(frame.data[0:32])
-    msg = Bytes32(frame.data[32:PROOF_CLAIM_LENGTH])
-    proof = frame.data[PROOF_CLAIM_LENGTH:]
+    data = frame_claim(frame) if is_stripped(frame) else frame_bytes(frame)
+    key = Bytes32(data[0:32])
+    msg = Bytes32(data[32:PROOF_CLAIM_LENGTH])
+    proof = data[PROOF_CLAIM_LENGTH:]
     if msg == Bytes32(b"\x00" * 32):
         msg = signature_hash
     return key, msg, proof
@@ -447,12 +582,13 @@ def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
     code relies on the claims a transaction proves, never on which proof
     it carries.
 
+    [EIP-8288]: https://eips.ethereum.org/EIPS/eip-8288
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
     """  # noqa: E501
     frames = []
     for frame in tx.frames:
         data: Extended = frame.data
-        if frame.mode == FrameMode.PROOF:
+        if frame.mode == FrameMode.PROOF and isinstance(frame.data, Bytes):
             claim = frame.data[0:PROOF_CLAIM_LENGTH]
             proof = frame.data[PROOF_CLAIM_LENGTH:]
             data = (claim, ulen(proof))
@@ -477,34 +613,6 @@ def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
         tx.blob_versioned_hashes,
     )
     return keccak256(b"\x06" + rlp.encode(elided_tx))
-
-
-def compute_frame_transaction_hash(tx: FrameTransaction) -> Hash32:
-    """
-    Compute the identifying hash of a frame transaction, which binds its
-    canonical signature hash to the proofs of its [`PROOF`][p] frames.
-
-    Each proof frame contributes the keccak256 digest of its proof, in
-    frame order, and the digests are hashed together into the witness
-    hash. Replacing a proof therefore changes this hash even though the
-    canonical signature hash does not commit to it, while a proof known
-    only by its digest still reproduces it.
-
-    This hash identifies the transaction outside of consensus. The
-    transactions trie stores the transaction's typed encoding, and
-    `TXPARAM` returns the canonical signature hash.
-
-    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
-    """  # noqa: E501
-    proof_digests = b""
-    for frame in tx.frames:
-        if frame.mode == FrameMode.PROOF:
-            proof_digests += keccak256(frame.data[PROOF_CLAIM_LENGTH:])
-    witness_hash = keccak256(proof_digests)
-
-    return keccak256(
-        b"\x06" + rlp.encode((compute_frame_signature_hash(tx), witness_hash))
-    )
 
 
 @final
@@ -548,8 +656,16 @@ def validate_proof_frame(tx: FrameTransaction, index: int) -> None:
     budget is zero, and its data starts with a claim whose `key` is not
     zero.
 
+    A frame stripped under [EIP-8288] must be aggregatable, its claim
+    exactly 64 bytes long, its declared proof length that of a leanSPHINCS
+    signature, and its execution budget must cover the verifier call the
+    dependency proof stands in for.
+
+    [EIP-8288]: https://eips.ethereum.org/EIPS/eip-8288
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
     """  # noqa: E501
+    from ..vm.gas import GasCosts
+
     frame = tx.frames[index]
     if index > 0 and tx.frames[index - 1].mode != FrameMode.PROOF:
         raise InvalidFrameError("proof frames must lead the frame list")
@@ -557,9 +673,22 @@ def validate_proof_frame(tx: FrameTransaction, index: int) -> None:
         raise InvalidFrameError("invalid flags for a proof frame")
     if frame.gas_limits.state != U64(0):
         raise InvalidFrameError("proof frame with state gas")
-    if len(frame.data) < PROOF_CLAIM_LENGTH:
+    if isinstance(frame.data, StrippedProof):
+        if not is_aggregatable(frame):
+            raise InvalidFrameError("stripped proof frame not aggregatable")
+        if len(frame.data.claim) != PROOF_CLAIM_LENGTH:
+            raise InvalidFrameError("stripped proof frame claim length")
+        if frame.data.proof_length != Uint(lean_sphincs.SIGNATURE_LENGTH):
+            raise InvalidFrameError("stripped proof frame proof length")
+        verifier_cost = (
+            GasCosts.WARM_ACCESS + GasCosts.PROTOCOL_VERIFIER_LEANSPHINCS
+        )
+        if Uint(frame.gas_limits.execution) < verifier_cost:
+            raise InvalidFrameError("stripped proof frame below verifier cost")
+    claim = frame_claim(frame)
+    if len(claim) < PROOF_CLAIM_LENGTH:
         raise InvalidFrameError("proof frame data must hold a claim")
-    if frame.data[0:32] == b"\x00" * 32:
+    if claim[0:32] == b"\x00" * 32:
         raise InvalidFrameError("proof frame key cannot be zero")
 
 
@@ -630,6 +759,12 @@ def validate_frame_transaction(
 
         if frame.mode == FrameMode.PROOF:
             validate_proof_frame(tx, index)
+        elif isinstance(frame.data, StrippedProof):
+            raise InvalidFrameError("stripped data on a non-proof frame")
+        elif frame.flags & ~(
+            APPROVE_SCOPE_MASK | FrameFlag.ATOMIC_BATCH
+        ) != FrameFlag(0):
+            raise InvalidFrameError("proof flags on a non-proof frame")
 
         if FrameFlag.APPROVE_EXECUTION in frame.flags:
             if isinstance(frame.to, Address) and frame.to != tx.sender:
@@ -674,7 +809,7 @@ def validate_frame_transaction(
                 raise InvalidFrameError("expiry verifier frame with value")
             if frame.gas_limits.state != U64(0):
                 raise InvalidFrameError("expiry verifier frame with state gas")
-            if len(frame.data) != EXPIRY_DATA_LENGTH:
+            if len(frame_bytes(frame)) != EXPIRY_DATA_LENGTH:
                 raise InvalidFrameError(
                     "expiry verifier frame data must be an expiry timestamp"
                 )
@@ -720,7 +855,8 @@ def calculate_frame_transaction_intrinsic_cost(
     value-bearing frame with an explicit target other than the sender,
     covering the recipient balance write and transfer log. The proof in a
     [`PROOF`][p] frame's `data` is priced as if all non-zero, since the
-    canonical signature hash commits only to its length.
+    canonical signature hash commits only to its length, so a proof
+    stripped under [EIP-8288] is charged as if inline.
     Unlike other transaction types, there is no recipient component:
     target access is paid during frame execution from each frame's own
     execution gas budget, and verifying a proof is paid from its proof
@@ -733,6 +869,7 @@ def calculate_frame_transaction_intrinsic_cost(
     intrinsic base.
 
     [EIP-7976]: https://eips.ethereum.org/EIPS/eip-7976
+    [EIP-8288]: https://eips.ethereum.org/EIPS/eip-8288
     [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
     """  # noqa: E501
     from ..vm.gas import GasCosts
@@ -742,13 +879,13 @@ def calculate_frame_transaction_intrinsic_cost(
     data_length = Uint(0)
     value_transfer_gas = Uint(0)
     for frame in tx.frames:
+        data_length += frame_data_length(frame)
         if frame.mode == FrameMode.PROOF:
-            proof_length = ulen(frame.data[PROOF_CLAIM_LENGTH:])
-            tokens += count_tokens_in_data(frame.data[:PROOF_CLAIM_LENGTH])
-            tokens += proof_length * Uint(4)
+            claim = frame_claim(frame)
+            tokens += count_tokens_in_data(claim)
+            tokens += (frame_data_length(frame) - ulen(claim)) * Uint(4)
         else:
-            tokens += count_tokens_in_data(frame.data)
-        data_length += ulen(frame.data)
+            tokens += count_tokens_in_data(frame_bytes(frame))
         if (
             frame.value > U256(0)
             and isinstance(frame.to, Address)

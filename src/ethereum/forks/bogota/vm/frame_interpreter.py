@@ -36,6 +36,8 @@ from ..transactions.frame_transaction import (
     FrameFlag,
     FrameMode,
     FrameStatus,
+    frame_bytes,
+    is_stripped,
     proves_claim,
     resolve_claim,
     resolve_frame_target,
@@ -294,7 +296,7 @@ def create_evm_from_frame(
         caller=tx_env.origin,
         current_target=resolved_target,
         value=frame.value,
-        call_data=frame.data,
+        call_data=frame_bytes(frame),
         should_transfer_value=True,
         is_static=frame.mode == FrameMode.VERIFY,
         disable_precompiles=disable_precompiles,
@@ -337,7 +339,7 @@ def proves_default_code_signature(
     assert frame_context is not None
     tx = frame_context.tx
 
-    if len(frame.data) != 0:
+    if len(frame_bytes(frame)) != 0:
         return False
 
     return proves_claim(
@@ -780,7 +782,9 @@ def process_frames(
         frame_context.state_gas_left = StateGas(Uint(frame.gas_limits.state))
 
         if frame.mode == FrameMode.PROOF:
-            if not verify_claim(block_env, tx_env, frame):
+            if not is_stripped(frame) and not verify_claim(
+                block_env, tx_env, frame
+            ):
                 raise FrameTransactionExecutionError(
                     "proof frame claim does not hold"
                 )
