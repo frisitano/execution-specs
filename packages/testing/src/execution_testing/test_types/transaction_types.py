@@ -9,6 +9,7 @@ from typing import (
     Any,
     ClassVar,
     Dict,
+    Final,
     Generic,
     List,
     Literal,
@@ -73,6 +74,10 @@ from .receipt_types import FrameReceipt, TransactionLog, TransactionReceipt
 from .utils import int_to_bytes, keccak256
 
 logger = get_logger(__name__)
+
+LEANDA_VERIFIER: Final[Address] = Address(0x81A4)
+SIGNATURE_DEPENDENCY_SCHEME: Final[int] = 0x10
+DATA_AVAILABILITY_DEPENDENCY_SCHEME: Final[int] = 0x12
 
 
 class TransactionType(IntEnum):
@@ -1287,11 +1292,21 @@ class Transaction(
         assert self.frames is not None
         return [frame.signing_form() for frame in self.frames]
 
+    def _resolved_proof_claim(self, frame: Frame) -> Tuple[bytes, bytes]:
+        """Return the key and data hash, resolving signature markers only."""
+        claim = bytes(frame.proof_claim)
+        key_hash, data_hash = claim[:32], claim[32:]
+        if frame.target != LEANDA_VERIFIER and data_hash == bytes(32):
+            data_hash = bytes(self.rlp_signing_bytes().keccak256())
+        return key_hash, data_hash
+
     def stripped_dependencies(self) -> List[Tuple[int, bytes, bytes]]:
         """
-        Return the `(msg, key)` of each proof frame the block carries
-        stripped, its zero `msg` resolved to the canonical signature hash,
-        whether or not the frame is valid.
+        Return `(scheme, data_hash, key_hash)` for stripped proof frames.
+
+        Signature claims resolve a zero message to the transaction signing
+        hash. DA claims retain the literal blob root, including zero.
+        Extract dependencies even when the claims are invalid.
         """
         dependencies: List[Tuple[int, bytes, bytes]] = []
         for frame in self.frames or []:
@@ -1299,33 +1314,34 @@ class Transaction(
                 continue
             if int(frame.mode) != FrameMode.PROOF:
                 continue
-            claim = bytes(frame.proof_claim)
-            msg = claim[32:]
-            is_da = frame.target == Address(0x81A4)
-            if not is_da and msg == bytes(32):
-                msg = bytes(self.rlp_signing_bytes().keccak256())
-            dependencies.append((0x12 if is_da else 0x10, msg, claim[:32]))
+            key_hash, data_hash = self._resolved_proof_claim(frame)
+            scheme = (
+                DATA_AVAILABILITY_DEPENDENCY_SCHEME
+                if frame.target == LEANDA_VERIFIER
+                else SIGNATURE_DEPENDENCY_SCHEME
+            )
+            dependencies.append((scheme, data_hash, key_hash))
         return dependencies
 
     def stripped_witnesses(self) -> List[Tuple[bytes, bytes, bytes]]:
         """
-        Return the `(key, msg, proof)` of each proof frame the block
-        carries stripped, its zero `msg` resolved to the canonical
-        signature hash, for the block's EIP-8288 dependency proof.
+        Return `(key_hash, message_hash, proof)` for signature aggregation.
+
+        Resolve zero signature messages to the transaction signing hash.
+        DA witnesses require the separate LeanDA-capable prover API.
         """
         witnesses: List[Tuple[bytes, bytes, bytes]] = []
         for frame in self.frames or []:
             if not frame.strip:
                 continue
-            if frame.target == Address(0x81A4):
+            if frame.target == LEANDA_VERIFIER:
                 raise NotImplementedError(
                     "supply a LeanDA-capable dependency proof"
                 )
-            key = bytes(frame.proof_claim[:32])
-            msg = bytes(frame.proof_claim[32:])
-            if msg == bytes(32):
-                msg = bytes(self.rlp_signing_bytes().keccak256())
-            witnesses.append((key, msg, bytes(frame.proof_bytes)))
+            key_hash, message_hash = self._resolved_proof_claim(frame)
+            witnesses.append(
+                (key_hash, message_hash, bytes(frame.proof_bytes))
+            )
         return witnesses
 
     def _prove_sender(self) -> None:
@@ -1999,7 +2015,7 @@ class Transaction(
             assert isinstance(wire, list)
             if (
                 int(frame.mode) == FrameMode.PROOF
-                and frame.target in (LEANSPHINCS_VERIFIER, Address(0x81A4))
+                and frame.target in (LEANSPHINCS_VERIFIER, LEANDA_VERIFIER)
                 and int(frame.flags) == 0
             ):
                 length = (
