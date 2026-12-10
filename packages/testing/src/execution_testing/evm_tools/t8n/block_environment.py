@@ -93,7 +93,7 @@ def build_block_environment(
             U64(int(slot_number)) if slot_number is not None else None
         )
 
-    if "blob_commitments" in fork.BlockEnvironment.__dataclass_fields__:
+    if fork.has_blob_commitments:
         kw_arguments["blob_commitments"] = (
             None
             if env.blob_commitments is None

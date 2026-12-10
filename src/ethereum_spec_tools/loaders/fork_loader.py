@@ -360,6 +360,15 @@ class ForkLoad:
             return False
 
     @property
+    def has_blob_commitments(self) -> bool:
+        """Check if the fork accepts authenticated blob commitments."""
+        try:
+            block_env = self._module("vm").BlockEnvironment
+            return "blob_commitments" in block_env.__dataclass_fields__
+        except (ModuleNotFoundError, AttributeError):
+            return False
+
+    @property
     def decode_transaction(self) -> Any:
         """decode_transaction function of the fork."""
         return self._module("transactions").decode_transaction
