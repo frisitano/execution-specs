@@ -7,7 +7,7 @@ import pytest
 from ethereum_types.bytes import Bytes, Bytes32
 from ethereum_types.numeric import U64, U256, Uint
 
-from ethereum.crypto import lean_da
+from ethereum.crypto import lean_da, lean_da_guest
 from ethereum.crypto.hash import keccak256
 from ethereum.exceptions import InvalidBlock
 from ethereum.forks.bogota.blocks import Header
@@ -42,6 +42,7 @@ WITNESS = Bytes(b"TEST ONLY assumed guest fixture; not a STARK")
 class FixtureBackend:
     """Allow exact fixtures only; this provides no cryptographic evidence."""
 
+    batch_commitment_scheme = lean_da.BATCH_COMMITMENT_SCHEME
     verification_key_hash = KEY
     verification_gas = 12345  # Test profile, not a proposed consensus cost.
 
@@ -102,11 +103,14 @@ def header(tx, proof):
     )
 
 
-def test_batch_public_input_is_proposal_encoding():
+def test_batch_public_input_binds_merkle_commitment():
     """Check count, order, domains and the complete challenge seed."""
-    encoded = (1).to_bytes(8, "little") + ROOT
-    expected = keccak256(b"\x14\x00\x00\x00" + encoded) + keccak256(
-        b"\x15\x00\x00\x00" + encoded
+    tree = keccak256(lean_da_guest.BATCH_LEAF_DOMAIN + ROOT)
+    commitment = keccak256(
+        lean_da_guest.BATCH_DOMAIN + (1).to_bytes(8, "little") + tree
+    )
+    expected = commitment + keccak256(
+        lean_da_guest.CHALLENGE_DOMAIN + commitment
     )
     assert lean_da.batch_public_input([ROOT]) == expected
     assert lean_da.batch_public_input_hash([ROOT]) == keccak256(
