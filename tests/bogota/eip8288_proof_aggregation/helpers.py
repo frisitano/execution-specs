@@ -106,7 +106,10 @@ def deps_hash(dependencies: Iterable[Dependency]) -> Hash:
     """
     return Hash(
         Bytes(
-            b"".join(msg + key for msg, key in sorted(set(dependencies)))
+            b"".join(
+                (0x10).to_bytes(32, "big") + msg + key
+                for msg, key in sorted(set(dependencies))
+            )
         ).keccak256()
     )
 

@@ -20,7 +20,7 @@ from typing import Final, List, Optional, Sequence, final
 from ethereum_types.bytes import Bytes, Bytes32
 from ethereum_types.numeric import Uint, ulen
 
-from ethereum.crypto import lean_sphincs
+from ethereum.crypto import aggregation
 from ethereum.crypto.hash import Hash32, keccak256
 from ethereum.exceptions import EthereumException, InvalidBlock
 
@@ -29,14 +29,10 @@ from .transactions import Transaction
 from .transactions.frame_transaction import (
     FrameTransaction,
     compute_frame_signature_hash,
-    frame_claim,
     is_stripped,
+    resolve_claim,
 )
-
-LEANSPHINCS_SCHEME: Final[Uint] = Uint(0x10)
-"""
-Scheme of a leanSPHINCS dependency, the only scheme a block aggregates.
-"""
+from .vm.protocol_verifiers import AGGREGATION_SCHEMES
 
 MAX_DEPENDENCY_PROOF_BYTES: Final[Uint] = Uint(1048576)
 """
@@ -61,8 +57,9 @@ stripped frame budgets keep out of reach.
 @dataclass(frozen=True, order=True)
 class AggregationDependency:
     """
-    A claim the dependency proof proves: a leanSPHINCS signature of
-    `data_hash` under the public key `verification_key_hash`.
+    A scheme-tagged claim required by the block.
+
+    The host supplies the exact canonical claim set to its verifier.
 
     Dependencies order byte-lexicographically by their encoding, the
     scheme left-padded to 32 bytes followed by the message and the key.
@@ -70,20 +67,17 @@ class AggregationDependency:
 
     scheme: Uint
     """
-    The claim's signature scheme, always [`LEANSPHINCS_SCHEME`][ls].
-
-    [ls]: ref:ethereum.forks.bogota.dependency_proof.LEANSPHINCS_SCHEME
+    The recursive verification scheme.
     """
 
     data_hash: Bytes32
     """
-    The signed message, a zero claim `msg` resolved to the transaction's
-    canonical signature hash.
+    The resolved data hash proved by the selected scheme.
     """
 
     verification_key_hash: Bytes32
     """
-    The 32-byte leanSPHINCS public key itself, not a hash of it.
+    The verification key identifying the claim's verifier.
     """
 
 
@@ -108,15 +102,17 @@ def block_dependencies(
         for frame in tx.frames:
             if not is_stripped(frame):
                 continue
-            claim = frame_claim(frame)
-            msg = Bytes32(claim[32:64])
-            if msg == Bytes32(b"\x00" * 32):
-                msg = compute_frame_signature_hash(tx)
+            scheme = AGGREGATION_SCHEMES.get(frame.to)
+            if scheme is None:
+                raise InvalidBlock("unsupported aggregate verifier")
+            key, data_hash, _ = resolve_claim(
+                frame, compute_frame_signature_hash(tx)
+            )
             dependencies.add(
                 AggregationDependency(
-                    scheme=LEANSPHINCS_SCHEME,
-                    data_hash=msg,
-                    verification_key_hash=Bytes32(claim[0:32]),
+                    scheme=Uint(scheme),
+                    data_hash=data_hash,
+                    verification_key_hash=key,
                 )
             )
     return sorted(dependencies)
@@ -127,16 +123,18 @@ def get_deps_hash(dependencies: Sequence[AggregationDependency]) -> Hash32:
     Compute the digest of a canonical list of dependencies, the public
     statement of the dependency proof.
 
-    [EIP-8288] fixes `DEPS_HASH` with the aggregation circuit; this uses
-    Keccak-256 over each dependency's message and key, so the empty list
-    hashes to `keccak256(b"")`.
+    Hash canonical entries: scheme as a big-endian word, full data
+    hash and guest-key hash. This explicitly extends the baseline's
+    signature-only digest to separate claim namespaces.
+    The empty list hashes to `keccak256(b"")`.
 
     [EIP-8288]: https://eips.ethereum.org/EIPS/eip-8288
     """
-    assert all(d.scheme == LEANSPHINCS_SCHEME for d in dependencies)
     return keccak256(
         b"".join(
-            dependency.data_hash + dependency.verification_key_hash
+            dependency.scheme.to_be_bytes32()
+            + dependency.data_hash
+            + dependency.verification_key_hash
             for dependency in dependencies
         )
     )
@@ -175,10 +173,10 @@ def validate_dependency_proof(
     if not dependencies:
         if len(dependency_proof) != 0:
             raise InvalidBlock("dependency proof without stripped frames")
-    elif not lean_sphincs.verify_aggregate(
+    elif not aggregation.verify(
         [
-            (dependency.verification_key_hash, dependency.data_hash)
-            for dependency in dependencies
+            (int(d.scheme), bytes(d.data_hash), bytes(d.verification_key_hash))
+            for d in dependencies
         ],
         dependency_proof,
     ):

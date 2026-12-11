@@ -9,6 +9,7 @@ from typing import (
     Any,
     ClassVar,
     Dict,
+    Final,
     Generic,
     List,
     Literal,
@@ -73,6 +74,10 @@ from .receipt_types import FrameReceipt, TransactionLog, TransactionReceipt
 from .utils import int_to_bytes, keccak256
 
 logger = get_logger(__name__)
+
+LEANDA_VERIFIER: Final[Address] = Address(0x81A4)
+SIGNATURE_DEPENDENCY_SCHEME: Final[int] = 0x10
+DATA_AVAILABILITY_DEPENDENCY_SCHEME: Final[int] = 0x12
 
 
 class TransactionType(IntEnum):
@@ -787,6 +792,7 @@ class TransactionGeneric(BaseModel, Generic[NumberBoundTypeVar]):
     access_list: List[AccessList] | None = None
     max_fee_per_blob_gas: NumberBoundTypeVar | None = None
     blob_versioned_hashes: Sequence[Hash] | None = None
+    blob_commitments: Sequence[Hash] | None = None
 
     v: NumberBoundTypeVar = Field(0)  # type: ignore
     r: NumberBoundTypeVar = Field(0)  # type: ignore
@@ -1190,6 +1196,11 @@ class Transaction(
                 "max_priority_fee_per_gas must be None"
             )
 
+        if self.frames is None:
+            assert self.blob_commitments is None, (
+                "blob commitments require frame transactions"
+            )
+
         if self.ty == 3 and self.max_fee_per_blob_gas is None:
             self.max_fee_per_blob_gas = HexNumber(1)
             self.model_fields_set.remove("max_fee_per_blob_gas")
@@ -1206,8 +1217,11 @@ class Transaction(
             if self.max_fee is None:
                 self.max_fee = HexNumber(TransactionDefaults.max_fee)
                 self.model_fields_set.remove("max_fee")
-            if self.blob_versioned_hashes is None:
-                self.blob_versioned_hashes = []
+            if self.blob_commitments is None:
+                self.blob_commitments = []
+            assert not self.blob_versioned_hashes, (
+                "post-quantum frames carry full roots"
+            )
         else:
             assert self.max_fee is None, "max_fee must be None"
             assert self.nonce_keys is None, "nonce_keys must be None"
@@ -1278,40 +1292,60 @@ class Transaction(
         assert self.frames is not None
         return [frame.signing_form() for frame in self.frames]
 
-    def stripped_dependencies(self) -> List[Tuple[bytes, bytes]]:
+    def _resolved_proof_claim(self, frame: Frame) -> Tuple[bytes, bytes]:
+        """Return the key and data hash, resolving signature markers only."""
+        claim = bytes(frame.proof_claim)
+        key_hash, data_hash = claim[:32], claim[32:]
+        if frame.target in (
+            SECP256K1_VERIFIER,
+            P256_VERIFIER,
+            LEANSPHINCS_VERIFIER,
+        ) and data_hash == bytes(32):
+            data_hash = bytes(self.rlp_signing_bytes().keccak256())
+        return key_hash, data_hash
+
+    def stripped_dependencies(self) -> List[Tuple[int, bytes, bytes]]:
         """
-        Return the `(msg, key)` of each proof frame the block carries
-        stripped, its zero `msg` resolved to the canonical signature hash,
-        whether or not the frame is valid.
+        Return `(scheme, data_hash, key_hash)` for stripped proof frames.
+
+        Signature claims resolve a zero message to the transaction signing
+        hash. DA claims retain the literal blob root, including zero.
+        Extract dependencies even when the claims are invalid.
         """
-        dependencies: List[Tuple[bytes, bytes]] = []
+        dependencies: List[Tuple[int, bytes, bytes]] = []
         for frame in self.frames or []:
             if not frame.strip and frame.stripped_proof_length is None:
                 continue
             if int(frame.mode) != FrameMode.PROOF:
                 continue
-            claim = bytes(frame.proof_claim)
-            msg = claim[32:]
-            if msg == bytes(32):
-                msg = bytes(self.rlp_signing_bytes().keccak256())
-            dependencies.append((msg, claim[:32]))
+            key_hash, data_hash = self._resolved_proof_claim(frame)
+            scheme = (
+                DATA_AVAILABILITY_DEPENDENCY_SCHEME
+                if frame.target == LEANDA_VERIFIER
+                else SIGNATURE_DEPENDENCY_SCHEME
+            )
+            dependencies.append((scheme, data_hash, key_hash))
         return dependencies
 
     def stripped_witnesses(self) -> List[Tuple[bytes, bytes, bytes]]:
         """
-        Return the `(key, msg, proof)` of each proof frame the block
-        carries stripped, its zero `msg` resolved to the canonical
-        signature hash, for the block's EIP-8288 dependency proof.
+        Return `(key_hash, message_hash, proof)` for signature aggregation.
+
+        Resolve zero signature messages to the transaction signing hash.
+        DA witnesses require the separate LeanDA-capable prover API.
         """
         witnesses: List[Tuple[bytes, bytes, bytes]] = []
         for frame in self.frames or []:
             if not frame.strip:
                 continue
-            key = bytes(frame.proof_claim[:32])
-            msg = bytes(frame.proof_claim[32:])
-            if msg == bytes(32):
-                msg = bytes(self.rlp_signing_bytes().keccak256())
-            witnesses.append((key, msg, bytes(frame.proof_bytes)))
+            if frame.target == LEANDA_VERIFIER:
+                raise NotImplementedError(
+                    "supply a LeanDA-capable dependency proof"
+                )
+            key_hash, message_hash = self._resolved_proof_claim(frame)
+            witnesses.append(
+                (key_hash, message_hash, bytes(frame.proof_bytes))
+            )
         return witnesses
 
     def _prove_sender(self) -> None:
@@ -1850,7 +1884,7 @@ class Transaction(
                 "sender",
                 "signing_frames",
                 "fees",
-                "blob_versioned_hashes",
+                "blob_commitments",
             ]
         elif self.ty == 4:
             # EIP-7702: https://eips.ethereum.org/EIPS/eip-7702
@@ -1974,15 +2008,18 @@ class Transaction(
     @cached_property
     def hash(self) -> Hash:
         """Return the stable EIP-8288 transaction identifier."""
-        encoded = self.rlp()
         if self.frames is None:
-            return encoded.keccak256()
-        payload = eth_rlp.decode(encoded[1:])
+            return self.rlp().keccak256()
+        payload: Any = (
+            self.to_list()
+            if self.rlp_override is None
+            else eth_rlp.decode(self.rlp_override[1:])
+        )
         frames = payload[self.get_rlp_fields().index("frames")]
-        for frame, wire in zip(self.frames, frames, strict=True):
+        for frame, encoded_frame in zip(self.frames, frames, strict=True):
             if (
                 int(frame.mode) == FrameMode.PROOF
-                and frame.target == LEANSPHINCS_VERIFIER
+                and frame.target in (LEANSPHINCS_VERIFIER, LEANDA_VERIFIER)
                 and int(frame.flags) == 0
             ):
                 length = (
@@ -1990,9 +2027,9 @@ class Transaction(
                     if frame.stripped_proof_length is not None
                     else len(frame.proof_bytes)
                 )
-                wire[-1] = [
-                    bytes(frame.proof_claim),
-                    length.to_bytes((length.bit_length() + 7) // 8, "big"),
+                encoded_frame[frame.rlp_fields.index("rlp_data")] = [
+                    frame.proof_claim,
+                    int_to_bytes(length),
                 ]
         return Bytes(
             self.get_rlp_prefix() + eth_rlp.encode(payload)
@@ -2029,7 +2066,15 @@ class Transaction(
             blob_versioned_hash
             for tx in input_txs
             if tx.blob_versioned_hashes is not None
-            for blob_versioned_hash in tx.blob_versioned_hashes
+            or tx.blob_commitments is not None
+            for blob_versioned_hash in (
+                [
+                    Hash(b"\x02" + bytes(root)[1:])
+                    for root in tx.blob_commitments
+                ]
+                if tx.blob_commitments is not None
+                else tx.blob_versioned_hashes or []
+            )
         ]
 
     @staticmethod

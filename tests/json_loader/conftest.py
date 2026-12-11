@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Callable
 
+import pytest
 from _pytest.config.argparsing import Parser
 from _pytest.nodes import Item
 from execution_testing.evm_tools.t8n import ForkCache
@@ -239,3 +240,35 @@ def pytest_runtest_teardown(item: Item, nextitem: Item) -> None:
             or item.fixtures_file != nextitem.fixtures_file
         ):
             item.fixtures_file.clear_data_cache()
+
+
+@pytest.fixture
+def mock_leanda(monkeypatch):
+    """Replace proof operations only for the current test."""
+    from ethereum.crypto import aggregation
+    from ethereum.crypto.lean_da import verifier
+
+    def install(fixture):
+        monkeypatch.setattr(
+            verifier,
+            "verification_key_hash",
+            lambda: fixture.verification_key_hash,
+        )
+        monkeypatch.setattr(
+            verifier, "verification_gas", lambda: fixture.verification_gas
+        )
+        if hasattr(fixture, "verify_batch"):
+            monkeypatch.setattr(
+                verifier,
+                "verify_batch",
+                lambda *args: fixture.verify_batch(*args),
+            )
+        if hasattr(fixture, "verify_aggregate"):
+            monkeypatch.setattr(
+                aggregation,
+                "verify_recursive",
+                lambda *args: fixture.verify_aggregate(*args),
+            )
+        return fixture
+
+    return install

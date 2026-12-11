@@ -253,14 +253,8 @@ def apply_new_parent(
 
 
 def count_blobs(txs: List[Transaction]) -> int:
-    """Return number of blobs in a list of transactions."""
-    return sum(
-        [
-            len(tx.blob_versioned_hashes)
-            for tx in txs
-            if tx.blob_versioned_hashes is not None
-        ]
-    )
+    """Count references, including repeated PQ roots, for blob gas."""
+    return len(Transaction.list_blob_versioned_hashes(txs))
 
 
 def rejected_transactions_accessed_addresses(
@@ -1349,7 +1343,10 @@ class BlockchainTest(BaseTest):
                 {d for tx in txs for d in tx.stripped_dependencies()}
             )
             block_deps_hash = Bytes(
-                b"".join(msg + key for msg, key in block_dependencies)
+                b"".join(
+                    scheme.to_bytes(32, "big") + msg + key
+                    for scheme, msg, key in block_dependencies
+                )
             ).keccak256()
             t8n_deps_hash = transition_tool_output.result.block_deps_hash
             if not any(tx.error for tx in txs) and t8n_deps_hash is not None:

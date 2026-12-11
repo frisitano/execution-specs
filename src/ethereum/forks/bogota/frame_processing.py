@@ -27,6 +27,7 @@ from .blocks import (
     Receipt,
     encode_receipt,
 )
+from .data_availability import validate_blob_dependencies
 from .exceptions import InsufficientMaxFeeError
 from .fork_types import ExecutionGas, StateGas
 from .state_tracker import (
@@ -283,6 +284,7 @@ def process_frame_transaction(
     Admit the transaction, execute its frames in order, settle the gas,
     disburse the fees, and write the frame transaction receipt.
     """
+    validate_blob_dependencies(tx)
     tx_env = check_frame_transaction(block_env, block_output, tx, index)
 
     tx_output = process_frames(block_env, tx_env)

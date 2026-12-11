@@ -22,7 +22,7 @@ from ethereum_types.enum import UintEnum, UintFlag
 from ethereum_types.frozen import slotted_freezable
 from ethereum_types.numeric import U64, U256, Uint, ulen
 
-from ethereum.crypto import lean_sphincs
+from ethereum.crypto import lean_da, lean_sphincs
 from ethereum.crypto.hash import Hash32, keccak256
 from ethereum.exceptions import NonceOverflowError
 from ethereum.state import Address
@@ -78,6 +78,8 @@ EXPIRY_DATA_LENGTH: Final[int] = 8
 Exact length, in bytes, of an expiry verifier frame's data: an unsigned
 big-endian expiry timestamp.
 """
+
+MAX_BLOBS_PER_TX: Final[Uint] = Uint(6)
 
 PROOF_CLAIM_LENGTH: Final[int] = 64
 """
@@ -401,11 +403,15 @@ class FrameTransaction:
     The transaction's fee parameters.
     """
 
-    blob_versioned_hashes: Tuple[VersionedHash, ...]
-    """
-    A tuple of objects that represent the versioned hashes of the blobs
-    included in the transaction.
-    """
+    blob_commitments: Tuple[Bytes32, ...]
+    """Full Merkle roots in transaction order, retaining repeats."""
+
+    @property
+    def blob_versioned_hashes(self) -> Tuple[VersionedHash, ...]:
+        """Derive EVM identifiers while retaining full roots on the wire."""
+        return tuple(
+            VersionedHash(b"\x02" + root[1:]) for root in self.blob_commitments
+        )
 
 
 def resolve_frame_target(tx: FrameTransaction, frame: Frame) -> Address:
@@ -416,21 +422,6 @@ def resolve_frame_target(tx: FrameTransaction, frame: Frame) -> Address:
     if isinstance(frame.to, Bytes0):
         return tx.sender
     return frame.to
-
-
-def count_proof_frames(tx: FrameTransaction) -> Uint:
-    """
-    Count the transaction's [`PROOF`][p] frames, which are its first
-    frames.
-
-    [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
-    """  # noqa: E501
-    count = Uint(0)
-    for frame in tx.frames:
-        if frame.mode != FrameMode.PROOF:
-            break
-        count += Uint(1)
-    return count
 
 
 def is_stripped(frame: Frame) -> bool:
@@ -451,11 +442,14 @@ def is_aggregatable(frame: Frame) -> bool:
     protocol verifiers. Aggregation changes neither claim-only execution
     semantics nor the fixed protocol-verifier charge.
     """
-    from ..vm.protocol_verifiers import LEANSPHINCS_VERIFIER_ADDRESS
+    from ..vm.protocol_verifiers import (
+        LEANDA_VERIFIER_ADDRESS,
+        LEANSPHINCS_VERIFIER_ADDRESS,
+    )
 
     return (
         frame.mode == FrameMode.PROOF
-        and frame.to == LEANSPHINCS_VERIFIER_ADDRESS
+        and frame.to in (LEANSPHINCS_VERIFIER_ADDRESS, LEANDA_VERIFIER_ADDRESS)
         and frame.flags == FrameFlag(0)
     )
 
@@ -527,7 +521,11 @@ def resolve_claim(
     key = Bytes32(data[0:32])
     msg = Bytes32(data[32:PROOF_CLAIM_LENGTH])
     proof = data[PROOF_CLAIM_LENGTH:]
-    if msg == Bytes32(b"\x00" * 32):
+    from ..vm.protocol_verifiers import SIGNATURE_VERIFIER_ADDRESSES
+
+    if frame.to in SIGNATURE_VERIFIER_ADDRESSES and msg == Bytes32(
+        b"\x00" * 32
+    ):
         msg = signature_hash
     return key, msg, proof
 
@@ -610,7 +608,7 @@ def compute_frame_signature_hash(tx: FrameTransaction) -> Hash32:
         tx.sender,
         tuple(frames),
         tx.fees,
-        tx.blob_versioned_hashes,
+        tx.blob_commitments,
     )
     return keccak256(b"\x06" + rlp.encode(elided_tx))
 
@@ -678,11 +676,25 @@ def validate_proof_frame(tx: FrameTransaction, index: int) -> None:
             raise InvalidFrameError("stripped proof frame not aggregatable")
         if len(frame.data.claim) != PROOF_CLAIM_LENGTH:
             raise InvalidFrameError("stripped proof frame claim length")
-        if frame.data.proof_length != Uint(lean_sphincs.SIGNATURE_LENGTH):
-            raise InvalidFrameError("stripped proof frame proof length")
-        verifier_cost = (
-            GasCosts.WARM_ACCESS + GasCosts.PROTOCOL_VERIFIER_LEANSPHINCS
-        )
+        from ..vm.protocol_verifiers import LEANDA_VERIFIER_ADDRESS
+
+        if frame.to == LEANDA_VERIFIER_ADDRESS:
+            if (
+                frame.data.claim[:32]
+                != lean_da.verifier.verification_key_hash()
+            ):
+                raise InvalidFrameError("wrong LeanDA guest key")
+            if frame.data.proof_length != Uint(0):
+                raise InvalidFrameError("LeanDA claims carry no inline proof")
+            verifier_cost = GasCosts.WARM_ACCESS + Uint(
+                lean_da.verifier.verification_gas()
+            )
+        else:
+            if frame.data.proof_length != Uint(lean_sphincs.SIGNATURE_LENGTH):
+                raise InvalidFrameError("stripped proof frame proof length")
+            verifier_cost = (
+                GasCosts.WARM_ACCESS + GasCosts.PROTOCOL_VERIFIER_LEANSPHINCS
+            )
         if Uint(frame.gas_limits.execution) < verifier_cost:
             raise InvalidFrameError("stripped proof frame below verifier cost")
     claim = frame_claim(frame)
@@ -715,7 +727,6 @@ def validate_frame_transaction(
     [EIP-7825]: https://eips.ethereum.org/EIPS/eip-7825
     """
     from ..vm.gas import GasCosts
-    from . import BLOB_COUNT_LIMIT, VERSIONED_HASH_VERSION_KZG
 
     if len(tx.nonce_keys) != 0:
         raise InvalidFrameError("nonce keys must be empty")
@@ -728,14 +739,13 @@ def validate_frame_transaction(
     if tx.fees.max_priority_fee_per_gas > Uint(U256.MAX_VALUE):
         raise FeeOverflowError("Max priority fee per gas too high")
 
-    blob_count = len(tx.blob_versioned_hashes)
-    if blob_count > BLOB_COUNT_LIMIT:
+    blob_count = ulen(tx.blob_commitments)
+    if blob_count > MAX_BLOBS_PER_TX:
         raise BlobCountExceededError(
-            f"Tx has {blob_count} blobs. Max allowed: {BLOB_COUNT_LIMIT}"
+            f"Tx has {blob_count} blobs. Max allowed: {MAX_BLOBS_PER_TX}"
         )
-    for blob_versioned_hash in tx.blob_versioned_hashes:
-        if blob_versioned_hash[0:1] != VERSIONED_HASH_VERSION_KZG:
-            raise InvalidBlobVersionedHashError("invalid blob versioned hash")
+    if any(len(root) != 32 for root in tx.blob_commitments):
+        raise InvalidBlobVersionedHashError("blob commitment must be 32 bytes")
 
     frame_count = ulen(tx.frames)
     if frame_count < Uint(1) or frame_count > MAX_FRAMES_PER_TX:

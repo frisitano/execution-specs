@@ -84,6 +84,7 @@ TransactionLoad.json_to_max_fee_per_gas
 TransactionLoad.json_to_max_priority_fee_per_gas
 TransactionLoad.json_to_max_fee_per_blob_gas
 TransactionLoad.json_to_blob_versioned_hashes
+TransactionLoad.json_to_blob_commitments
 TransactionLoad.json_to_sender
 TransactionLoad.json_to_fees
 TransactionLoad.json_to_frames
@@ -190,3 +191,8 @@ protected
 # packages/testing/src/execution_testing/evm_tools/tests/ - pytest
 # marker magic variable
 pytestmark
+
+# Experimental LeanDA guest/payload entry points are called by external
+# adapters and guest tooling. Tests and execution-apis are outside this scan.
+run_guest
+validate_payload_blob_commitments
