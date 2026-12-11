@@ -17,6 +17,7 @@ from typing import (
     Self,
     Sequence,
     Tuple,
+    final,
 )
 
 import ethereum_rlp as eth_rlp
@@ -941,6 +942,33 @@ class FrameSettlement:
         )
 
 
+@final
+@dataclass
+class _FrameWire:
+    """Decode frame structure without validating negative fixture values."""
+
+    mode: Bytes
+    flags: Bytes
+    target: Bytes
+    gas_limits: Tuple[Bytes, Bytes]
+    value: Bytes
+    data: Bytes | Tuple[Bytes, Bytes]
+
+
+@final
+@dataclass
+class _FrameTransactionWire:
+    """Keep scalar RLP values as bytes when computing transaction IDs."""
+
+    chain_id: Bytes
+    nonce_keys: Tuple[Bytes, ...]
+    nonce: Bytes
+    sender: Bytes
+    frames: Tuple[_FrameWire, ...]
+    fees: Tuple[Bytes, Bytes]
+    blob_commitments: Tuple[Bytes, ...]
+
+
 class Transaction(
     TransactionGeneric[HexNumber],
     TransactionTransitionToolConverter,
@@ -1296,7 +1324,11 @@ class Transaction(
         """Return the key and data hash, resolving signature markers only."""
         claim = bytes(frame.proof_claim)
         key_hash, data_hash = claim[:32], claim[32:]
-        if frame.target != LEANDA_VERIFIER and data_hash == bytes(32):
+        if frame.target in (
+            SECP256K1_VERIFIER,
+            P256_VERIFIER,
+            LEANSPHINCS_VERIFIER,
+        ) and data_hash == bytes(32):
             data_hash = bytes(self.rlp_signing_bytes().keccak256())
         return key_hash, data_hash
 
@@ -2007,12 +2039,8 @@ class Transaction(
         encoded = self.rlp()
         if self.frames is None:
             return encoded.keccak256()
-        payload = eth_rlp.decode(encoded[1:])
-        assert isinstance(payload, list)
-        frames = payload[self.get_rlp_fields().index("frames")]
-        assert isinstance(frames, list)
-        for frame, wire in zip(self.frames, frames, strict=True):
-            assert isinstance(wire, list)
+        payload = eth_rlp.decode_to(_FrameTransactionWire, encoded[1:])
+        for frame, wire in zip(self.frames, payload.frames, strict=True):
             if (
                 int(frame.mode) == FrameMode.PROOF
                 and frame.target in (LEANSPHINCS_VERIFIER, LEANDA_VERIFIER)
@@ -2023,10 +2051,12 @@ class Transaction(
                     if frame.stripped_proof_length is not None
                     else len(frame.proof_bytes)
                 )
-                wire[-1] = [
-                    bytes(frame.proof_claim),
-                    length.to_bytes((length.bit_length() + 7) // 8, "big"),
-                ]
+                wire.data = (
+                    frame.proof_claim,
+                    Bytes(
+                        length.to_bytes((length.bit_length() + 7) // 8, "big")
+                    ),
+                )
         return Bytes(
             self.get_rlp_prefix() + eth_rlp.encode(payload)
         ).keccak256()

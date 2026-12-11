@@ -38,7 +38,7 @@ def validate_blob_dependencies(tx: FrameTransaction) -> None:
     if not tx.blob_commitments and not claims:
         return
     try:
-        profile = lean_da.backend()
+        key_hash = lean_da.verifier.verification_key_hash()
     except lean_da.LeanDAUnavailable as exc:
         raise DataAvailabilityProofUnavailable from exc
     declared = set()
@@ -47,10 +47,7 @@ def validate_blob_dependencies(tx: FrameTransaction) -> None:
             raise InvalidBlock(
                 "LeanDA requires an aggregate-backed root claim"
             )
-        if (
-            len(frame.data.claim) != 64
-            or frame.data.claim[:32] != profile.verification_key_hash
-        ):
+        if len(frame.data.claim) != 64 or frame.data.claim[:32] != key_hash:
             raise InvalidBlock("wrong LeanDA root claim or guest key")
         declared.add(frame.data.claim[32:])
     if not set(tx.blob_commitments).issubset(declared):

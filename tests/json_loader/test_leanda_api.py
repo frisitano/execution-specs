@@ -2,12 +2,11 @@
 
 from dataclasses import replace
 
-import py_lean_pq
 import pytest
 from ethereum_types.bytes import Bytes, Bytes32
 from ethereum_types.numeric import U64, U256, Uint
 
-from ethereum.crypto import lean_da
+from ethereum.crypto import aggregation, lean_da
 from ethereum.crypto.hash import keccak256
 from ethereum.exceptions import InvalidBlock
 from ethereum.forks.bogota.blocks import Header
@@ -39,10 +38,9 @@ ROOT = Bytes32(b"\x11" * 32)
 WITNESS = Bytes(b"TEST ONLY assumed guest fixture; not a STARK")
 
 
-class FixtureBackend:
+class FixtureVerifier:
     """Allow exact fixtures only; this provides no cryptographic evidence."""
 
-    batch_commitment_scheme = lean_da.BATCH_COMMITMENT_SCHEME
     verification_key_hash = KEY
     verification_gas = 12345  # Test profile, not a proposed consensus cost.
 
@@ -60,10 +58,10 @@ class FixtureBackend:
 
 
 @pytest.fixture
-def guest_api(monkeypatch):
-    """Install the test-only backend for this test and restore it afterward."""
-    api = FixtureBackend()
-    monkeypatch.setattr(py_lean_pq, "leanda", api, raising=False)
+def guest_api(mock_leanda):
+    """Mock verifier operations for this test, then restore them."""
+    api = FixtureVerifier()
+    mock_leanda(api)
     return api
 
 
@@ -157,7 +155,6 @@ def test_native_root_claims_and_aggregate_coverage(guest_api):
 
 def test_unavailable_api_never_accepts(monkeypatch):
     """Keep missing guest bindings unavailable."""
-    monkeypatch.delattr(py_lean_pq, "leanda", raising=False)
     with pytest.raises(lean_da.LeanDAUnavailable):
         lean_da.verify_batch([ROOT], KEY, WITNESS)
 
@@ -211,12 +208,35 @@ def test_mixed_claims_are_exact_and_boolean(guest_api):
             validate_dependency_proof(header(tx, WITNESS), [tx], WITNESS)
 
 
-def test_guest_profile_must_be_well_formed(guest_api):
-    """Reject unspecified guest identity and nonpositive verifier cost."""
-    guest_api.verification_key_hash = bytes(32)
-    with pytest.raises(lean_da.LeanDAUnavailable):
-        lean_da.backend()
-    guest_api.verification_key_hash = KEY
-    guest_api.verification_gas = 0
-    with pytest.raises(lean_da.LeanDAUnavailable):
-        lean_da.backend()
+def test_unimplemented_operations_never_accept():
+    """Require real integration for every production proof operation."""
+    for operation, args in (
+        (lean_da.verifier.verification_key_hash, ()),
+        (lean_da.verifier.verification_gas, ()),
+        (lean_da.verifier.verify_batch, (ROOT, KEY, WITNESS)),
+    ):
+        with pytest.raises(lean_da.LeanDAUnavailable):
+            operation(*args)
+    with pytest.raises(aggregation.AggregateProofUnavailable):
+        aggregation.verify([(0x12, ROOT, KEY)], WITNESS)
+
+
+def test_dependency_collector_preserves_generic_claims(monkeypatch):
+    """Keep a future scheme's zero data literal through collection."""
+    from ethereum.forks.bogota.vm.protocol_verifiers import AGGREGATION_SCHEMES
+
+    target = Address(b"\x77" * 20)
+    monkeypatch.setitem(AGGREGATION_SCHEMES, target, 0x99)
+    tx = transaction(roots=(), claims=(Bytes32(bytes(32)),))
+    tx = replace(tx, frames=(replace(tx.frames[0], to=target),))
+    expected = AggregationDependency(Uint(0x99), Bytes32(bytes(32)), KEY)
+    assert block_dependencies([tx, tx]) == [expected]
+    recorded = []
+
+    def verify(claims, proof):
+        recorded.append((claims, proof))
+        return True
+
+    monkeypatch.setattr(aggregation, "verify_recursive", verify)
+    validate_dependency_proof(header(tx, WITNESS), [tx], WITNESS)
+    assert recorded == [([(0x99, bytes(32), KEY)], WITNESS)]

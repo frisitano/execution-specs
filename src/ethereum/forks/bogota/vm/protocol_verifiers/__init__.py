@@ -16,6 +16,8 @@ remaining execution gas covers the verifier's cost.
 [p]: ref:ethereum.forks.bogota.transactions.frame_transaction.FrameMode.PROOF
 """  # noqa: E501
 
+from typing import Dict, Final
+
 from ethereum_types.bytes import Bytes
 
 from ethereum.utils.byte import left_pad_zero_bytes
@@ -40,3 +42,16 @@ def address_key(address: Bytes) -> Bytes:
 
 # Experimental fork-local assignment, not an upstream allocation.
 LEANDA_VERIFIER_ADDRESS = hex_to_address("0x81a4")
+
+
+# Recursive claim schemes supported by this fork.
+AGGREGATION_SCHEMES: Final[Dict[Bytes, int]] = {
+    LEANSPHINCS_VERIFIER_ADDRESS: 0x10,
+    LEANDA_VERIFIER_ADDRESS: 0x12,
+}
+
+SIGNATURE_VERIFIER_ADDRESSES = (
+    SECP256K1_VERIFIER_ADDRESS,
+    P256_VERIFIER_ADDRESS,
+    LEANSPHINCS_VERIFIER_ADDRESS,
+)

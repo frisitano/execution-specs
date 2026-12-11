@@ -1,6 +1,5 @@
 """Test execution wiring; the guest backend here is explicitly test-only."""
 
-import py_lean_pq
 import pytest
 from execution_testing import (
     Account,
@@ -26,10 +25,9 @@ PROOF = b"TEST ONLY LeanDA aggregate fixture; not a STARK"
 VERIFIER = 0x81A4
 
 
-class FixtureBackend:
+class FixtureVerifier:
     """Accept one claim fixture only, without any cryptographic assertion."""
 
-    batch_commitment_scheme = "flat-v1"
     verification_key_hash = bytes(KEY)
     verification_gas = 12345
 
@@ -67,7 +65,22 @@ def test_native_blobhash_with_assumed_guest_api(
     max_fee: int,
 ):
     """Execute a signed blob transaction and reject a bad aggregate."""
-    monkeypatch.setattr(py_lean_pq, "leanda", FixtureBackend(), raising=False)
+    from ethereum.crypto import aggregation
+    from ethereum.crypto.lean_da import verifier
+
+    fixture = FixtureVerifier()
+    monkeypatch.setattr(
+        verifier,
+        "verification_key_hash",
+        lambda: fixture.verification_key_hash,
+    )
+    monkeypatch.setattr(
+        verifier, "verification_gas", lambda: fixture.verification_gas
+    )
+    monkeypatch.setattr(verifier, "verify_batch", fixture.verify_batch)
+    monkeypatch.setattr(
+        aggregation, "verify_recursive", fixture.verify_aggregate
+    )
     sender = pre.fund_eoa()
     target = pre.deploy_contract(Op.SSTORE(0, Op.BLOBHASH(0)))
     tx = Transaction(
@@ -108,3 +121,15 @@ def test_native_blobhash_with_assumed_guest_api(
             )
         },
     )
+
+
+def install_fixture_verifier():
+    """Install test-only operations in an isolated fixture consumer process."""
+    from ethereum.crypto import aggregation
+    from ethereum.crypto.lean_da import verifier
+
+    fixture = FixtureVerifier()
+    verifier.verification_key_hash = lambda: fixture.verification_key_hash
+    verifier.verification_gas = lambda: fixture.verification_gas
+    verifier.verify_batch = fixture.verify_batch
+    aggregation.verify_recursive = fixture.verify_aggregate

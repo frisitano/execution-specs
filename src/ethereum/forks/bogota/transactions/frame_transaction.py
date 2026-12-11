@@ -521,9 +521,11 @@ def resolve_claim(
     key = Bytes32(data[0:32])
     msg = Bytes32(data[32:PROOF_CLAIM_LENGTH])
     proof = data[PROOF_CLAIM_LENGTH:]
-    from ..vm.protocol_verifiers import LEANDA_VERIFIER_ADDRESS
+    from ..vm.protocol_verifiers import SIGNATURE_VERIFIER_ADDRESSES
 
-    if frame.to != LEANDA_VERIFIER_ADDRESS and msg == Bytes32(b"\x00" * 32):
+    if frame.to in SIGNATURE_VERIFIER_ADDRESSES and msg == Bytes32(
+        b"\x00" * 32
+    ):
         msg = signature_hash
     return key, msg, proof
 
@@ -677,13 +679,15 @@ def validate_proof_frame(tx: FrameTransaction, index: int) -> None:
         from ..vm.protocol_verifiers import LEANDA_VERIFIER_ADDRESS
 
         if frame.to == LEANDA_VERIFIER_ADDRESS:
-            profile = lean_da.backend()
-            if frame.data.claim[:32] != profile.verification_key_hash:
+            if (
+                frame.data.claim[:32]
+                != lean_da.verifier.verification_key_hash()
+            ):
                 raise InvalidFrameError("wrong LeanDA guest key")
             if frame.data.proof_length != Uint(0):
                 raise InvalidFrameError("LeanDA claims carry no inline proof")
             verifier_cost = GasCosts.WARM_ACCESS + Uint(
-                profile.verification_gas
+                lean_da.verifier.verification_gas()
             )
         else:
             if frame.data.proof_length != Uint(lean_sphincs.SIGNATURE_LENGTH):

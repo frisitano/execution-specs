@@ -20,7 +20,7 @@ from typing import Final, List, Optional, Sequence, final
 from ethereum_types.bytes import Bytes, Bytes32
 from ethereum_types.numeric import Uint, ulen
 
-from ethereum.crypto import lean_da, lean_sphincs
+from ethereum.crypto import aggregation
 from ethereum.crypto.hash import Hash32, keccak256
 from ethereum.exceptions import EthereumException, InvalidBlock
 
@@ -29,17 +29,10 @@ from .transactions import Transaction
 from .transactions.frame_transaction import (
     FrameTransaction,
     compute_frame_signature_hash,
-    frame_claim,
     is_stripped,
+    resolve_claim,
 )
-from .vm.protocol_verifiers import LEANDA_VERIFIER_ADDRESS
-
-LEANDA_SCHEME: Final[Uint] = Uint(0x12)
-
-LEANSPHINCS_SCHEME: Final[Uint] = Uint(0x10)
-"""
-Scheme of an inherited leanSPHINCS dependency.
-"""
+from .vm.protocol_verifiers import AGGREGATION_SCHEMES
 
 MAX_DEPENDENCY_PROOF_BYTES: Final[Uint] = Uint(1048576)
 """
@@ -64,10 +57,9 @@ stripped frame budgets keep out of reach.
 @dataclass(frozen=True, order=True)
 class AggregationDependency:
     """
-    A signature or LeanDA root claim required by the block.
+    A scheme-tagged claim required by the block.
 
-    The updated guest establishes LeanDA batch-to-root coverage. The
-    host supplies the exact canonical claim set to its verifier.
+    The host supplies the exact canonical claim set to its verifier.
 
     Dependencies order byte-lexicographically by their encoding, the
     scheme left-padded to 32 bytes followed by the message and the key.
@@ -75,20 +67,17 @@ class AggregationDependency:
 
     scheme: Uint
     """
-    The dependency scheme: leanSPHINCS or LeanDA.
-
-    [ls]: ref:ethereum.forks.bogota.dependency_proof.LEANSPHINCS_SCHEME
+    The recursive verification scheme.
     """
 
     data_hash: Bytes32
     """
-    The signed message or full blob root. A signature's zero message
-    resolves to the canonical transaction hash; a LeanDA root is literal.
+    The resolved data hash proved by the selected scheme.
     """
 
     verification_key_hash: Bytes32
     """
-    The leanSPHINCS public key or the pinned LeanDA guest-key hash.
+    The verification key identifying the claim's verifier.
     """
 
 
@@ -113,16 +102,17 @@ def block_dependencies(
         for frame in tx.frames:
             if not is_stripped(frame):
                 continue
-            claim = frame_claim(frame)
-            msg = Bytes32(claim[32:64])
-            is_da = frame.to == LEANDA_VERIFIER_ADDRESS
-            if not is_da and msg == Bytes32(b"\x00" * 32):
-                msg = compute_frame_signature_hash(tx)
+            scheme = AGGREGATION_SCHEMES.get(frame.to)
+            if scheme is None:
+                raise InvalidBlock("unsupported aggregate verifier")
+            key, data_hash, _ = resolve_claim(
+                frame, compute_frame_signature_hash(tx)
+            )
             dependencies.add(
                 AggregationDependency(
-                    scheme=LEANDA_SCHEME if is_da else LEANSPHINCS_SCHEME,
-                    data_hash=msg,
-                    verification_key_hash=Bytes32(claim[0:32]),
+                    scheme=Uint(scheme),
+                    data_hash=data_hash,
+                    verification_key_hash=key,
                 )
             )
     return sorted(dependencies)
@@ -135,7 +125,7 @@ def get_deps_hash(dependencies: Sequence[AggregationDependency]) -> Hash32:
 
     Hash canonical entries: scheme as a big-endian word, full data
     hash and guest-key hash. This explicitly extends the baseline's
-    signature-only digest to separate LeanDA and signature namespaces.
+    signature-only digest to separate claim namespaces.
     The empty list hashes to `keccak256(b"")`.
 
     [EIP-8288]: https://eips.ethereum.org/EIPS/eip-8288
@@ -183,22 +173,11 @@ def validate_dependency_proof(
     if not dependencies:
         if len(dependency_proof) != 0:
             raise InvalidBlock("dependency proof without stripped frames")
-    elif any(d.scheme == LEANDA_SCHEME for d in dependencies):
-        profile = lean_da.backend()
-        if any(
-            d.scheme == LEANDA_SCHEME
-            and d.verification_key_hash != profile.verification_key_hash
-            for d in dependencies
-        ):
-            raise InvalidBlock("wrong LeanDA guest identity")
-        claims = [
+    elif not aggregation.verify(
+        [
             (int(d.scheme), bytes(d.data_hash), bytes(d.verification_key_hash))
             for d in dependencies
-        ]
-        if profile.verify_aggregate(claims, dependency_proof) is not True:
-            raise InvalidBlock("invalid mixed dependency proof")
-    elif not lean_sphincs.verify_aggregate(
-        [(d.verification_key_hash, d.data_hash) for d in dependencies],
+        ],
         dependency_proof,
     ):
         raise InvalidBlock("invalid dependency proof")
