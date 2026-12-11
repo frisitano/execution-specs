@@ -1,9 +1,10 @@
 """
-Reference LeanDA guest with selectively openable batch commitments.
+Reference LeanDA guest for the original EIP-8479 batch statement.
 
-This experimental extension of EIP-8479 replaces the flat batch hash with a
-length-bound Merkle tree. It specifies executable guest behavior; it is not
-a leanVM compiler, STARK prover or production verifier implementation.
+The batch commitment and challenge seed hash the count-prefixed ordered root
+list under separate domains. The verifier derives the public challenges; the
+guest binds its private blobs to the commitment and checks both relations.
+This is executable reference code, not a leanVM compiler or STARK backend.
 """
 
 from dataclasses import dataclass
@@ -21,10 +22,6 @@ CELL_NODE_DOMAIN: Final[bytes] = b"\x18\x00\x00\x00"
 BATCH_DOMAIN: Final[bytes] = b"\x14\x00\x00\x00"
 CHALLENGE_DOMAIN: Final[bytes] = b"\x15\x00\x00\x00"
 PUBLIC_INPUT_DOMAIN: Final[bytes] = b"\x16\x00\x00\x00"
-# Fork-local domains for the proposed batch-tree extension.
-BATCH_LEAF_DOMAIN: Final[bytes] = b"\x19\x00\x00\x00"
-BATCH_NODE_DOMAIN: Final[bytes] = b"\x1a\x00\x00\x00"
-BATCH_PADDING_DOMAIN: Final[bytes] = b"\x1b\x00\x00\x00"
 FIELD_MASK: Final[int] = 2**64 - 1
 
 
@@ -43,16 +40,6 @@ class PrivateInput:
     """Supply the extended blobs whose validity the guest establishes."""
 
     blobs: Sequence[Bytes]
-
-
-@final
-@dataclass(frozen=True)
-class BatchOpening:
-    """Locate one full blob root in the committed ordered batch."""
-
-    index: int
-    blob_commitment: Bytes32
-    siblings: Sequence[Bytes32]
 
 
 def _merkle_levels(
@@ -81,66 +68,24 @@ def compute_blob_commitment(blob: Bytes) -> Bytes32:
     return _merkle_levels(leaves, CELL_NODE_DOMAIN)[-1][0]
 
 
-def _batch_levels(roots: Sequence[Bytes32]) -> list[list[Bytes32]]:
-    if not 0 < len(roots) < 2**64 or any(len(root) != 32 for root in roots):
+def encode_blob_commitments(roots: Sequence[Bytes32]) -> Bytes:
+    """Encode the count-prefixed ordered full roots, retaining repeats."""
+    roots = tuple(roots)
+    if len(roots) >= 2**64 or any(len(root) != 32 for root in roots):
         raise ValueError("invalid batch roots")
-    leaves = [keccak256(BATCH_LEAF_DOMAIN + root) for root in roots]
-    width = 1 << (len(roots) - 1).bit_length()
-    leaves.extend([keccak256(BATCH_PADDING_DOMAIN)] * (width - len(roots)))
-    return _merkle_levels(leaves, BATCH_NODE_DOMAIN)
-
-
-def _bind_count(count: int, tree_root: Bytes32) -> Bytes32:
-    return keccak256(BATCH_DOMAIN + count.to_bytes(8, "little") + tree_root)
+    return Bytes(len(roots).to_bytes(8, "little") + b"".join(roots))
 
 
 def compute_batch_commitment(roots: Sequence[Bytes32]) -> Bytes32:
-    """Commit the ordered roots and their count, with canonical padding."""
-    return _bind_count(len(roots), _batch_levels(roots)[-1][0])
+    """Hash the canonical root-list encoding under the batch domain."""
+    return keccak256(BATCH_DOMAIN + encode_blob_commitments(roots))
 
 
-def compute_batch_opening(
-    roots: Sequence[Bytes32], index: int
-) -> BatchOpening:
-    """Open one root without disclosing the other roots in the batch."""
-    if not 0 <= index < len(roots):
-        raise ValueError("batch index out of range")
-    levels = _batch_levels(roots)
-    position = index
-    siblings = []
-    for nodes in levels[:-1]:
-        siblings.append(nodes[position ^ 1])
-        position //= 2
-    return BatchOpening(index, roots[index], tuple(siblings))
-
-
-def verify_batch_opening(
-    commitment: Bytes32, count: int, opening: BatchOpening
-) -> bool:
-    """Authenticate a root's position and count against a batch commitment."""
-    if (
-        len(commitment) != 32
-        or not 0 < count < 2**64
-        or not 0 <= opening.index < count
-        or len(opening.blob_commitment) != 32
-        or len(opening.siblings) != (count - 1).bit_length()
-        or any(len(sibling) != 32 for sibling in opening.siblings)
-    ):
-        return False
-    node = keccak256(BATCH_LEAF_DOMAIN + opening.blob_commitment)
-    position = opening.index
-    for sibling in opening.siblings:
-        left, right = (sibling, node) if position & 1 else (node, sibling)
-        node = keccak256(BATCH_NODE_DOMAIN + left + right)
-        position //= 2
-    return _bind_count(count, node) == commitment
-
-
-def derive_public_input(commitment: Bytes32) -> PublicInput:
-    """Derive both challenges from the bound batch commitment."""
-    if len(commitment) != 32:
-        raise ValueError("invalid batch commitment width")
-    seed = keccak256(CHALLENGE_DOMAIN + commitment)
+def derive_public_input(roots: Sequence[Bytes32]) -> PublicInput:
+    """Derive the verifier's commitment and challenges from the root list."""
+    encoded = encode_blob_commitments(roots)
+    commitment = keccak256(BATCH_DOMAIN + encoded)
+    seed = keccak256(CHALLENGE_DOMAIN + encoded)
     return PublicInput(commitment, (Bytes(seed[:16]), Bytes(seed[16:])))
 
 
@@ -158,11 +103,6 @@ def encode_public_input(public_input: PublicInput) -> Bytes:
         public_input.blob_batch_commitment
         + b"".join(public_input.reed_solomon_challenges)
     )
-
-
-def public_input_hash(public_input: PublicInput) -> Bytes32:
-    """Identify the exact guest statement under its public-input domain."""
-    return keccak256(PUBLIC_INPUT_DOMAIN + encode_public_input(public_input))
 
 
 def _field_multiply(left: int, right: int) -> int:

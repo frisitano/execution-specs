@@ -195,6 +195,4 @@ pytestmark
 # Experimental LeanDA guest/payload entry points are called by external
 # adapters and guest tooling. Tests and execution-apis are outside this scan.
 run_guest
-compute_batch_opening
-verify_batch_subset
 validate_payload_blob_commitments

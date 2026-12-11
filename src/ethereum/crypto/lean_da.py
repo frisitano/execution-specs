@@ -16,7 +16,7 @@ from ethereum.crypto.hash import keccak256
 from ethereum.exceptions import EthereumException
 
 Claim = Tuple[int, bytes, bytes]
-BATCH_COMMITMENT_SCHEME: Final[str] = "merkle-v1"
+BATCH_COMMITMENT_SCHEME: Final[str] = "flat-v1"
 
 
 class LeanDAUnavailable(EthereumException):
@@ -62,15 +62,14 @@ def backend() -> LeanDABackend:
 
 
 def batch_public_input(roots: Sequence[Bytes32]) -> bytes:
-    """Derive the experimental batch-tree statement and challenge pair."""
-    commitment = lean_da_guest.compute_batch_commitment(roots)
+    """Derive the original EIP batch statement and challenge pair."""
     return lean_da_guest.encode_public_input(
-        lean_da_guest.derive_public_input(commitment)
+        lean_da_guest.derive_public_input(roots)
     )
 
 
 def batch_public_input_hash(roots: Sequence[Bytes32]) -> Bytes32:
-    """Bind the Merkle batch commitment and both derived challenges."""
+    """Bind the flat batch commitment and both derived challenges."""
     return keccak256(
         lean_da_guest.PUBLIC_INPUT_DOMAIN + batch_public_input(roots)
     )
@@ -89,33 +88,3 @@ def verify_batch(
         profile.verify_batch(batch_public_input_hash(roots), key_hash, witness)
         is True
     )
-
-
-def verify_batch_subset(
-    commitment: Bytes32,
-    count: int,
-    openings: Sequence[lean_da_guest.BatchOpening],
-    key_hash: Bytes32,
-    witness: bytes,
-) -> bool:
-    """
-    Verify one batch statement and authenticate only its selected roots.
-
-    An aggregation guest must enforce this relation inside its proof when
-    deriving per-root claims. This host check does not produce an aggregate.
-    """
-    openings = tuple(openings)
-    if not openings or len({item.index for item in openings}) != len(openings):
-        return False
-    if not all(
-        lean_da_guest.verify_batch_opening(commitment, count, item)
-        for item in openings
-    ):
-        return False
-    profile = backend()
-    if key_hash != profile.verification_key_hash:
-        return False
-    statement = lean_da_guest.public_input_hash(
-        lean_da_guest.derive_public_input(commitment)
-    )
-    return profile.verify_batch(statement, key_hash, witness) is True

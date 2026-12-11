@@ -29,7 +29,7 @@ VERIFIER = 0x81A4
 class FixtureBackend:
     """Accept one claim fixture only, without any cryptographic assertion."""
 
-    batch_commitment_scheme = "merkle-v1"
+    batch_commitment_scheme = "flat-v1"
     verification_key_hash = bytes(KEY)
     verification_gas = 12345
 

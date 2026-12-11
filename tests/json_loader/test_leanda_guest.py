@@ -1,4 +1,4 @@
-"""Check the proposed Merkle-batch guest and subset verification relation."""
+"""Check the original EIP flat-batch statement and executable guest."""
 
 import os
 import subprocess
@@ -18,97 +18,52 @@ KEY = Bytes32(b"\x42" * 32)
 WITNESS = b"TEST ONLY batch verifier fixture; not a STARK"
 
 
-def independent_batch_root(roots):
-    """Build the expected padded tree recursively with literal domains."""
-    width = 1 << (len(roots) - 1).bit_length()
-    leaves = [keccak256(b"\x19\0\0\0" + root) for root in roots]
-    leaves += [keccak256(b"\x1b\0\0\0")] * (width - len(roots))
-
-    def tree(nodes):
-        if len(nodes) == 1:
-            return nodes[0]
-        middle = len(nodes) // 2
-        return keccak256(
-            b"\x1a\0\0\0" + tree(nodes[:middle]) + tree(nodes[middle:])
-        )
-
-    return keccak256(
-        b"\x14\0\0\0" + len(roots).to_bytes(8, "little") + tree(leaves)
-    )
-
-
-@pytest.mark.parametrize("count", [1, 2, 3, 5, 8])
-def test_batch_tree_and_selective_openings(count):
-    """Bind order, count and every selected leaf with independent hashing."""
+@pytest.mark.parametrize("count", [0, 1, 2, 3, 5, 8, 64])
+def test_flat_batch_matches_original_eip(count):
+    """Match the original count, root order and three domain encodings."""
     roots = [Bytes32(i.to_bytes(32, "little")) for i in range(count)]
-    commitment = guest.compute_batch_commitment(roots)
-    assert commitment == independent_batch_root(roots)
-    for index in range(count):
-        opening = guest.compute_batch_opening(roots, index)
-        assert len(opening.siblings) == (count - 1).bit_length()
-        assert guest.verify_batch_opening(commitment, count, opening)
-        assert not guest.verify_batch_opening(commitment, count + 1, opening)
-        assert not guest.verify_batch_opening(
-            commitment, count, replace(opening, index=count)
-        )
-        assert not guest.verify_batch_opening(
-            commitment,
-            count,
-            replace(opening, blob_commitment=Bytes32(b"\xff" * 32)),
-        )
-        assert not guest.verify_batch_opening(
-            commitment,
-            count,
-            replace(opening, siblings=(*opening.siblings, roots[0])),
-        )
-        if count > 1:
-            assert not guest.verify_batch_opening(
-                commitment, count, replace(opening, index=(index + 1) % count)
-            )
-            changed = (Bytes32(b"\xff" * 32), *opening.siblings[1:])
-            assert not guest.verify_batch_opening(
-                commitment, count, replace(opening, siblings=changed)
-            )
+    encoded = count.to_bytes(8, "little") + b"".join(roots)
+    commitment = keccak256(b"\x14\0\0\0" + encoded)
+    seed = keccak256(b"\x15\0\0\0" + encoded)
+    expected = commitment + seed
+    assert guest.encode_blob_commitments(roots) == encoded
+    assert guest.compute_batch_commitment(roots) == commitment
+    assert (
+        guest.encode_public_input(guest.derive_public_input(roots)) == expected
+    )
+    assert lean_da.batch_public_input_hash(roots) == keccak256(
+        b"\x16\0\0\0" + expected
+    )
+    assert guest.derive_public_input(iter(roots)) == guest.derive_public_input(
+        roots
+    )
     if count > 1:
         assert commitment != guest.compute_batch_commitment(
             list(reversed(roots))
         )
-    assert commitment != guest.compute_batch_commitment([*roots, roots[-1]])
-
-
-def test_batch_rejects_empty_malformed_and_padding_indices():
-    """Reject malformed dimensions before accepting any opening."""
-    root = Bytes32(bytes(32))
-    with pytest.raises(ValueError):
-        guest.compute_batch_commitment([])
-    with pytest.raises(ValueError):
-        guest.compute_batch_commitment([b"short"])
-    with pytest.raises(ValueError):
-        guest.compute_batch_opening([root], 1)
-    opening = guest.compute_batch_opening([root], 0)
-    commitment = guest.compute_batch_commitment([root])
-    for count in [0, -1, 2**64]:
-        assert not guest.verify_batch_opening(commitment, count, opening)
-    assert not guest.verify_batch_opening(
-        commitment, 1, replace(opening, blob_commitment=b"short")
+    assert commitment != guest.compute_batch_commitment(
+        [*roots, roots[-1] if roots else Bytes32(bytes(32))]
     )
-    assert keccak256(guest.BATCH_LEAF_DOMAIN + root) != keccak256(
-        guest.BATCH_PADDING_DOMAIN
-    )
-    assert keccak256(guest.BATCH_LEAF_DOMAIN + root) != keccak256(
-        guest.CELL_LEAF_DOMAIN + root
-    )
+    assert commitment != seed
 
 
-def test_subset_verifies_original_batch_once(monkeypatch):
-    """Preserve the original statement when selecting or reordering roots."""
+def test_flat_batch_rejects_malformed_roots():
+    """Reject invalid root lists before constructing a batch statement."""
+    for roots in [[b"short"], [bytes(33)]]:
+        with pytest.raises(ValueError):
+            guest.compute_batch_commitment(roots)
+        with pytest.raises(ValueError):
+            guest.derive_public_input(roots)
+
+
+def test_batch_verifier_keeps_original_full_list_statement(monkeypatch):
+    """Reject reordered or partial lists under the original batch proof."""
     roots = [Bytes32(bytes([i]) * 32) for i in range(5)]
-    commitment = guest.compute_batch_commitment(roots)
-    statement = guest.public_input_hash(guest.derive_public_input(commitment))
+    statement = lean_da.batch_public_input_hash(roots)
     calls = []
 
     class Backend:
-        batch_commitment_scheme = lean_da.BATCH_COMMITMENT_SCHEME
+        batch_commitment_scheme = "flat-v1"
         verification_key_hash = KEY
         verification_gas = 1
 
@@ -117,43 +72,25 @@ def test_subset_verifies_original_batch_once(monkeypatch):
             return (data_hash, key_hash, witness) == (statement, KEY, WITNESS)
 
     monkeypatch.setattr(py_lean_pq, "leanda", Backend(), raising=False)
-    selected = [guest.compute_batch_opening(roots, i) for i in [4, 1]]
-    assert lean_da.verify_batch_subset(commitment, 5, selected, KEY, WITNESS)
+    assert lean_da.verify_batch(roots, KEY, WITNESS)
     assert calls == [(statement, KEY, WITNESS)]
-    assert lean_da.batch_public_input_hash([roots[4], roots[1]]) != statement
-    calls.clear()
-    assert not lean_da.verify_batch_subset(
-        commitment, 5, [selected[0], selected[0]], KEY, WITNESS
-    )
-    assert not lean_da.verify_batch_subset(
-        commitment, 5, [replace(selected[0], index=1)], KEY, WITNESS
-    )
-    assert calls == []
-    assert not lean_da.verify_batch_subset(
-        commitment,
-        5,
-        iter([replace(selected[0], blob_commitment=Bytes32(bytes(32)))]),
-        KEY,
-        WITNESS,
-    )
-    assert calls == []
-    assert not lean_da.verify_batch_subset(
-        commitment, 5, selected, KEY, WITNESS + b"x"
-    )
-    assert not lean_da.verify_batch_subset(
-        commitment, 5, selected, Bytes32(bytes(32)), WITNESS
-    )
-    assert not lean_da.verify_batch_subset(commitment, 5, [], KEY, WITNESS)
+    assert not lean_da.verify_batch([roots[4], roots[1]], KEY, WITNESS)
+    assert not lean_da.verify_batch(list(reversed(roots)), KEY, WITNESS)
+    assert not lean_da.verify_batch(roots, KEY, WITNESS + b"x")
+    assert not lean_da.verify_batch(roots, Bytes32(bytes(32)), WITNESS)
+    assert not lean_da.verify_batch([], KEY, WITNESS)
 
 
-def test_old_backend_profile_is_unavailable(monkeypatch):
-    """Require the new batch statement profile rather than an old binding."""
+@pytest.mark.parametrize("scheme", [None, "merkle-v1"])
+def test_incompatible_backend_profile_is_unavailable(monkeypatch, scheme):
+    """Reject missing profiles and the superseded Merkle-batch program."""
 
-    class OldBackend:
+    class Backend:
+        batch_commitment_scheme = scheme
         verification_key_hash = KEY
         verification_gas = 1
 
-    monkeypatch.setattr(py_lean_pq, "leanda", OldBackend(), raising=False)
+    monkeypatch.setattr(py_lean_pq, "leanda", Backend(), raising=False)
     with pytest.raises(lean_da.LeanDAUnavailable):
         lean_da.backend()
 
@@ -165,7 +102,7 @@ def test_guest_recomputes_binding_and_checks_each_challenge(monkeypatch):
     assert roots[0] == bytes.fromhex(
         "126948cc9e397ce920cad988d67d467dd247a86c0b2d1a30276e0b00afeaeeda"
     )
-    public = guest.derive_public_input(guest.compute_batch_commitment(roots))
+    public = guest.derive_public_input(roots)
     private = guest.PrivateInput([blob, blob])
     assert guest.run_guest(public, private)
     with pytest.raises(ValueError):
@@ -200,7 +137,7 @@ def test_guest_rejects_invalid_codeword_with_matching_commitment(as_iterator):
     """Reject a noncodeword with a matching batch commitment and input."""
     data = Bytes(b"\x01" + bytes(guest.EXTENDED_BLOB_BYTES - 1))
     root = guest.compute_blob_commitment(data)
-    public = guest.derive_public_input(guest.compute_batch_commitment([root]))
+    public = guest.derive_public_input([root])
     with pytest.raises(ValueError):
         blobs = iter([data]) if as_iterator else [data]
         guest.run_guest(public, guest.PrivateInput(blobs))
@@ -219,7 +156,7 @@ def test_extension_field_and_nonzero_linear_codeword():
         )
     )
     root = guest.compute_blob_commitment(blob)
-    public = guest.derive_public_input(guest.compute_batch_commitment([root]))
+    public = guest.derive_public_input([root])
     assert guest.run_guest(public, guest.PrivateInput([blob]))
 
 
@@ -230,7 +167,7 @@ from ethereum.crypto import lean_da_guest as guest
 from ethereum_types.bytes import Bytes
 blob = Bytes(b"\\x01" + bytes(guest.EXTENDED_BLOB_BYTES - 1))
 root = guest.compute_blob_commitment(blob)
-public = guest.derive_public_input(guest.compute_batch_commitment([root]))
+public = guest.derive_public_input([root])
 try:
     guest.run_guest(public, guest.PrivateInput([blob]))
 except ValueError:
@@ -256,13 +193,14 @@ def test_verifier_binds_seed_while_guest_consumes_public_challenges(
     """Reject prover-selected challenges at the verifier boundary."""
     blob = Bytes(bytes(guest.EXTENDED_BLOB_BYTES))
     roots = [guest.compute_blob_commitment(blob)]
-    commitment = guest.compute_batch_commitment(roots)
-    canonical = guest.derive_public_input(commitment)
+    canonical = guest.derive_public_input(roots)
     supplied = replace(
         canonical, reed_solomon_challenges=(Bytes(bytes(16)),) * 2
     )
-    canonical_hash = guest.public_input_hash(canonical)
-    supplied_hash = guest.public_input_hash(supplied)
+    canonical_hash = lean_da.batch_public_input_hash(roots)
+    supplied_hash = keccak256(
+        guest.PUBLIC_INPUT_DOMAIN + guest.encode_public_input(supplied)
+    )
     assert canonical_hash != supplied_hash
 
     class Backend:
@@ -280,10 +218,6 @@ def test_verifier_binds_seed_while_guest_consumes_public_challenges(
     monkeypatch.setattr(py_lean_pq, "leanda", Backend(), raising=False)
     assert lean_da.verify_batch(roots, KEY, b"canonical")
     assert not lean_da.verify_batch(roots, KEY, b"supplied")
-    opening = guest.compute_batch_opening(roots, 0)
-    assert not lean_da.verify_batch_subset(
-        commitment, 1, [opening], KEY, b"supplied"
-    )
 
     def must_not_derive(_):
         raise RuntimeError("seed derivation belongs to the verifier")
