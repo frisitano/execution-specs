@@ -242,9 +242,21 @@ def verify_reed_solomon_relation(blob: Bytes, challenge: Bytes) -> bool:
 
 
 def run_guest(public_input: PublicInput, private_input: PrivateInput) -> bool:
-    """Require batch binding and both membership checks for every blob."""
-    if public_input != derive_public_input(public_input.blob_batch_commitment):
-        raise ValueError("guest challenges do not match the batch")
+    """
+    Require batch binding and both supplied checks for every blob.
+
+    The verifier derives the challenges and authenticates this exact public
+    input in the proof. The guest consumes the pair without deriving a seed.
+    """
+    if (
+        len(public_input.blob_batch_commitment) != 32
+        or len(public_input.reed_solomon_challenges) != 2
+        or any(
+            len(challenge) != 16
+            for challenge in public_input.reed_solomon_challenges
+        )
+    ):
+        raise ValueError("invalid guest public input")
     blobs = tuple(private_input.blobs)
     roots = [compute_blob_commitment(blob) for blob in blobs]
     if compute_batch_commitment(roots) != public_input.blob_batch_commitment:

@@ -174,7 +174,7 @@ def test_guest_recomputes_binding_and_checks_each_challenge(monkeypatch):
         guest.run_guest(public, guest.PrivateInput([Bytes(b"short")]))
     with pytest.raises(ValueError):
         guest.run_guest(
-            replace(public, reed_solomon_challenges=(Bytes(bytes(16)),) * 2),
+            replace(public, reed_solomon_challenges=(Bytes(bytes(15)),) * 2),
             private,
         )
     calls = []
@@ -248,3 +248,47 @@ raise SystemExit(1)
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_verifier_binds_seed_while_guest_consumes_public_challenges(
+    monkeypatch,
+):
+    """Reject prover-selected challenges at the verifier boundary."""
+    blob = Bytes(bytes(guest.EXTENDED_BLOB_BYTES))
+    roots = [guest.compute_blob_commitment(blob)]
+    commitment = guest.compute_batch_commitment(roots)
+    canonical = guest.derive_public_input(commitment)
+    supplied = replace(
+        canonical, reed_solomon_challenges=(Bytes(bytes(16)),) * 2
+    )
+    canonical_hash = guest.public_input_hash(canonical)
+    supplied_hash = guest.public_input_hash(supplied)
+    assert canonical_hash != supplied_hash
+
+    class Backend:
+        batch_commitment_scheme = lean_da.BATCH_COMMITMENT_SCHEME
+        verification_key_hash = KEY
+        verification_gas = 1
+
+        def verify_batch(self, data_hash, key_hash, witness):
+            statements = {
+                b"canonical": canonical_hash,
+                b"supplied": supplied_hash,
+            }
+            return key_hash == KEY and statements.get(witness) == data_hash
+
+    monkeypatch.setattr(py_lean_pq, "leanda", Backend(), raising=False)
+    assert lean_da.verify_batch(roots, KEY, b"canonical")
+    assert not lean_da.verify_batch(roots, KEY, b"supplied")
+    opening = guest.compute_batch_opening(roots, 0)
+    assert not lean_da.verify_batch_subset(
+        commitment, 1, [opening], KEY, b"supplied"
+    )
+
+    def must_not_derive(_):
+        raise RuntimeError("seed derivation belongs to the verifier")
+
+    monkeypatch.setattr(guest, "derive_public_input", must_not_derive)
+    # Zero codewords satisfy the relation for any supplied challenge. Their
+    # proof is usable only when the verifier's expected public input matches.
+    assert guest.run_guest(supplied, guest.PrivateInput([blob]))
