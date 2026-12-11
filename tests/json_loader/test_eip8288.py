@@ -165,3 +165,34 @@ def test_framework_and_native_identifiers_match() -> None:
     assert inline.hash == stripped.hash
     assert bytes(inline.hash) == get_transaction_hash(Bytes(inline.rlp()))
     assert bytes(stripped.hash) == get_transaction_hash(Bytes(stripped.rlp()))
+
+
+@pytest.mark.parametrize("strip", [False, True])
+def test_fixture_transaction_id_uses_model_encoding(monkeypatch, strip):
+    """Preserve native identity without decoding the fixture's encoding."""
+    import ethereum_rlp
+    from execution_testing import EOA
+    from execution_testing import Frame as FixtureFrame
+    from execution_testing import Transaction as FixtureTransaction
+
+    tx = FixtureTransaction(
+        sender=EOA(key=1),
+        frames=[
+            FixtureFrame(
+                mode=3,
+                target=0x81A3,
+                data=CLAIM + PROOF,
+                strip=strip,
+            ),
+            FixtureFrame.verify(),
+        ],
+        prove_sender=False,
+    )
+    expected = get_transaction_hash(bytes(tx.rlp()))
+
+    def reject_decode(*_):
+        raise AssertionError("transaction ID must use model encoding")
+
+    monkeypatch.setattr(ethereum_rlp, "decode", reject_decode)
+    monkeypatch.setattr(ethereum_rlp, "decode_to", reject_decode)
+    assert tx.hash == expected
