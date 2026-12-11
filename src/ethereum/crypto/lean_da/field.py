@@ -8,35 +8,6 @@ from ethereum_types.bytes import Bytes
 FIELD_MASK: Final[int] = 2**64 - 1
 
 
-def multiply_base(left: int, right: int) -> int:
-    """Multiply canonical base-field elements modulo t⁶⁴ + t⁴ + t³ + t + 1."""
-    if not (0 <= left <= FIELD_MASK and 0 <= right <= FIELD_MASK):
-        raise ValueError("invalid base-field element")
-    result = 0
-    while right:
-        if right & 1:
-            result ^= left
-        right >>= 1
-        left <<= 1
-        if left >> 64:
-            left ^= (1 << 64) | 0x1B
-    return result
-
-
-def inverse_base(value: int) -> int:
-    """Invert a nonzero canonical base-field element."""
-    if not 0 < value <= FIELD_MASK:
-        raise ValueError("invalid nonzero base-field element")
-    result = 1
-    exponent = 2**64 - 2
-    while exponent:
-        if exponent & 1:
-            result = multiply_base(result, value)
-        value = multiply_base(value, value)
-        exponent >>= 1
-    return result
-
-
 @final
 @dataclass(frozen=True)
 class FieldElement:
@@ -90,3 +61,32 @@ class FieldElement:
     def square(self) -> "FieldElement":
         """Square this extension-field element."""
         return self * self
+
+
+def multiply_base(left: int, right: int) -> int:
+    """Multiply canonical base-field elements modulo t⁶⁴ + t⁴ + t³ + t + 1."""
+    if not (0 <= left <= FIELD_MASK and 0 <= right <= FIELD_MASK):
+        raise ValueError("invalid base-field element")
+    result = 0
+    while right:
+        if right & 1:
+            result ^= left
+        right >>= 1
+        left <<= 1
+        if left >> 64:
+            left ^= (1 << 64) | 0x1B
+    return result
+
+
+def inverse_base(value: int) -> int:
+    """Invert a nonzero canonical base-field element."""
+    if not 0 < value <= FIELD_MASK:
+        raise ValueError("invalid nonzero base-field element")
+    result = 1
+    exponent = 2**64 - 2
+    while exponent:
+        if exponent & 1:
+            result = multiply_base(result, value)
+        value = multiply_base(value, value)
+        exponent >>= 1
+    return result
