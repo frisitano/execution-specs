@@ -81,6 +81,24 @@ def test_batch_verifier_keeps_original_full_list_statement(monkeypatch):
     assert not lean_da.verify_batch([], KEY, WITNESS)
 
 
+def test_empty_iterator_cannot_bypass_nonempty_batch_rule(monkeypatch):
+    """Reject an empty consumed input before invoking a permissive backend."""
+    calls = []
+
+    class Backend:
+        batch_commitment_scheme = "flat-v1"
+        verification_key_hash = KEY
+        verification_gas = 1
+
+        def verify_batch(self, data_hash, _key_hash, _witness):
+            calls.append(data_hash)
+            return True
+
+    monkeypatch.setattr(py_lean_pq, "leanda", Backend(), raising=False)
+    assert not lean_da.verify_batch(iter([]), KEY, WITNESS)
+    assert calls == []
+
+
 @pytest.mark.parametrize("scheme", [None, "merkle-v1"])
 def test_incompatible_backend_profile_is_unavailable(monkeypatch, scheme):
     """Reject missing profiles and the superseded Merkle-batch program."""

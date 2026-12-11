@@ -79,6 +79,7 @@ def verify_batch(
     roots: Sequence[Bytes32], key_hash: Bytes32, witness: bytes
 ) -> bool:
     """Check the pinned guest identity before asking it to verify a batch."""
+    roots = tuple(roots)
     profile = backend()
     if key_hash != profile.verification_key_hash:
         return False
