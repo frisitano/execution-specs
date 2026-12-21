@@ -12,7 +12,7 @@ from typing import Sequence
 from ethereum_types.bytes import Bytes32
 
 from ethereum.crypto import lean_da
-from ethereum.exceptions import EthereumException, InvalidBlock
+from ethereum.exceptions import InvalidBlock, ValidationUnavailable
 
 from .transactions import BlobTransaction, Transaction
 from .transactions.frame_transaction import (
@@ -23,7 +23,7 @@ from .transactions.frame_transaction import (
 from .vm.protocol_verifiers import LEANDA_VERIFIER_ADDRESS
 
 
-class DataAvailabilityProofUnavailable(EthereumException):
+class DataAvailabilityProofUnavailable(ValidationUnavailable):
     """The LeanDA claims cannot yet be validated by this implementation."""
 
 

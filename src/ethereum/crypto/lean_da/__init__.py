@@ -34,12 +34,14 @@ def batch_public_input_hash(roots: Sequence[Bytes32]) -> Bytes32:
 def verify_batch(
     roots: Sequence[Bytes32], key_hash: Bytes32, witness: bytes
 ) -> bool:
-    """Check the pinned guest identity before asking it to verify a batch."""
+    """Reject malformed root lists before reading the guest key or backend."""
     roots = tuple(roots)
 
-    if key_hash != verifier.verification_key_hash():
-        return False
     if not roots:
+        return False
+    if any(len(root) != 32 for root in roots):
+        return False
+    if key_hash != verifier.verification_key_hash():
         return False
     return (
         verifier.verify_batch(

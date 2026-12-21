@@ -173,6 +173,8 @@ def validate_dependency_proof(
     if not dependencies:
         if len(dependency_proof) != 0:
             raise InvalidBlock("dependency proof without stripped frames")
+    elif len(dependency_proof) == 0:
+        raise InvalidBlock("empty dependency proof")
     elif not aggregation.verify(
         [
             (int(d.scheme), bytes(d.data_hash), bytes(d.verification_key_hash))

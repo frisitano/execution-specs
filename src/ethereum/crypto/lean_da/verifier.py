@@ -8,10 +8,10 @@ Tests replace individual operations, without installing a backend object.
 
 from ethereum_types.bytes import Bytes32
 
-from ethereum.exceptions import EthereumException
+from ethereum.exceptions import ValidationUnavailable
 
 
-class LeanDAUnavailable(EthereumException):
+class LeanDAUnavailable(ValidationUnavailable):
     """The required LeanDA proof operation is not implemented."""
 
 

@@ -10,6 +10,14 @@ class EthereumException(Exception):  # noqa N818
     """
 
 
+class ValidationUnavailable(Exception):  # noqa N818
+    """
+    Validation cannot run because a required integration is missing.
+
+    This is not a validity verdict.
+    """
+
+
 class InvalidBlock(EthereumException):
     """
     Thrown when a block being processed is found to be invalid.

@@ -1,6 +1,7 @@
 """Exercise the assumed guest API with explicit test-only fixtures."""
 
 from dataclasses import replace
+from typing import Any, NoReturn, Sequence
 
 import pytest
 from ethereum_types.bytes import Bytes, Bytes32
@@ -8,9 +9,14 @@ from ethereum_types.numeric import U64, U256, Uint
 
 from ethereum.crypto import aggregation, lean_da
 from ethereum.crypto.hash import keccak256
-from ethereum.exceptions import InvalidBlock
+from ethereum.exceptions import (
+    EthereumException,
+    InvalidBlock,
+    ValidationUnavailable,
+)
 from ethereum.forks.bogota.blocks import Header
 from ethereum.forks.bogota.data_availability import (
+    DataAvailabilityProofUnavailable,
     validate_blob_dependencies,
     validate_payload_blob_commitments,
 )
@@ -157,6 +163,48 @@ def test_unavailable_api_never_accepts(monkeypatch):
     """Keep missing guest bindings unavailable."""
     with pytest.raises(lean_da.LeanDAUnavailable):
         lean_da.verify_batch([ROOT], KEY, WITNESS)
+
+
+def unreachable(*_args: object) -> NoReturn:
+    """Fail the test when a guarded operation is reached."""
+    raise AssertionError("operation must not be reached")
+
+
+@pytest.mark.parametrize("roots", [[], [b"\x00" * 31], [ROOT, b"\x00" * 33]])
+def test_malformed_roots_are_rejected_before_the_key(
+    monkeypatch: pytest.MonkeyPatch, roots: Sequence[Any]
+) -> None:
+    """Reject a malformed root list without reading the guest key."""
+    monkeypatch.setattr(lean_da.verifier, "verification_key_hash", unreachable)
+    monkeypatch.setattr(lean_da.verifier, "verify_batch", unreachable)
+    assert lean_da.verify_batch(roots, KEY, WITNESS) is False
+
+
+@pytest.mark.parametrize(
+    "unavailable",
+    [
+        lean_da.LeanDAUnavailable,
+        aggregation.AggregateProofUnavailable,
+        DataAvailabilityProofUnavailable,
+    ],
+)
+def test_unavailable_is_not_a_validity_verdict(
+    unavailable: type[Exception],
+) -> None:
+    """Keep missing integrations outside the expected exceptions."""
+    assert issubclass(unavailable, ValidationUnavailable)
+    assert not issubclass(unavailable, EthereumException)
+
+
+def test_empty_proof_with_a_dependency_is_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject a committed empty proof without calling the verifier."""
+    monkeypatch.setattr(aggregation, "verify", unreachable)
+    tx, proof = transaction(), Bytes(b"")
+    assert len(block_dependencies([tx])) == 1
+    with pytest.raises(InvalidBlock, match="^empty dependency proof$"):
+        validate_dependency_proof(header(tx, proof), [tx], proof)
 
 
 def test_zero_root_is_literal_and_budget_is_enforced(guest_api):
