@@ -10,13 +10,13 @@ proved programs, not the block dependency collector.
 from typing import Final, Sequence, Tuple
 
 from ethereum.crypto import lean_sphincs
-from ethereum.exceptions import EthereumException
+from ethereum.exceptions import ValidationUnavailable
 
 Claim = Tuple[int, bytes, bytes]
 SIGNATURE_SCHEME: Final[int] = 0x10
 
 
-class AggregateProofUnavailable(EthereumException):
+class AggregateProofUnavailable(ValidationUnavailable):
     """The extended recursive proof verifier is not integrated."""
 
 
