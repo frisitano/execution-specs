@@ -1738,6 +1738,37 @@ class Bogota(
 ):
     """Bogota fork."""
 
+    @classmethod
+    def pre_allocation_blockchain(cls) -> Mapping:
+        """Seed the reviewed registry and its checked SYSTEM grant."""
+        system_grant_slot = int(
+            "26c4ad962b78c6b260e20df8cf96a3856d653c40d747e26b65e4c9b9a5ddaf70",
+            16,
+        )
+        return {
+            **super().pre_allocation_blockchain(),
+            Address(0x8395): {
+                "nonce": 1,
+                # Exact decoded registry runtime at 08b6bd57.
+                "code": Bytes(
+                    "3460bb575f3560e01c80636984394014602957806315459db91460465763b5f0d3"
+                    "5c1460745760bb565b503660241860bb576004355f525f60205260405f20545f52"
+                    "60205ff35b503660441860bb57335f52600160205260405f205460011860bb5760"
+                    "24356004355f525f60205260405f2055005b3660441860bb573373ffffffffffff"
+                    "fffffffffffffffffffffffffffe1860bb5760043560a01c60bb5760243560011c"
+                    "60bb576024356004355f52600160205260405f2055005b5f5ffd"
+                ),
+                "storage": {
+                    # Authority slot for SYSTEM, written by setAuthority.
+                    system_grant_slot: 1,
+                },
+            },
+        }
+
+
+class Izar(Bogota, deployed=False, ignore=True):
+    """Explicit offline Izar filler target for the native transition."""
+
     pass
 
 

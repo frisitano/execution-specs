@@ -1267,6 +1267,16 @@ class BlockchainTest(BaseTest):
                 reward=fork.get_reward(),
                 blob_schedule=fork.blob_schedule(),
                 expect_invalid=block.exception is not None,
+                parent_fork=self.fork.fork_at(
+                    block_number=max(0, int(env.number) - 1),
+                    timestamp=(
+                        env.parent_timestamp
+                        if env.parent_timestamp is not None
+                        else previous_env.timestamp
+                    ),
+                )
+                if fork.transition_tool_name() == "Izar"
+                else None,
             ),
             slow_request=self.is_tx_gas_heavy_test,
         )

@@ -346,6 +346,7 @@ class TransitionTool(EthereumCLI):
         # The test corrupts the built block, so a backend that imports
         # what it builds (``ClientBackend``) must leave this block out.
         expect_invalid: bool = False
+        parent_fork: Fork | None = None
 
         @property
         def fork_name(self) -> str:

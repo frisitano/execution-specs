@@ -238,6 +238,18 @@ class T8N(Load):
         self.alloc = input_alloc.structural_copy()
         self.alloc.migrate_state_commitment(t8n_data.fork.state_commitment())
         self.env = t8n_data.env
+        self.native_registry = fork_module.short_name in ("bogota", "izar")
+        self.izar = fork_module.short_name == "izar"
+        if t8n_data.parent_fork is not None:
+            self.activating_izar = (
+                self.izar
+                and resolve_fork(
+                    t8n_data.parent_fork.transition_tool_name()
+                ).short_name
+                == "bogota"
+            )
+        else:
+            self.activating_izar = self.izar and fork_block == self.env.number
         self.txs = list(t8n_data.txs)
         self.included_txs = []
         self.ommers = list(ommers)
@@ -413,6 +425,12 @@ class T8N(Load):
         )
 
     def _run_blockchain_test(self, block_env: Any, block_output: Any) -> None:
+        if self.native_registry:
+            native = self.fork.hardfork.module("fork")
+            if self.izar:
+                native.prepare_registry_block(block_env, self.activating_izar)
+            else:
+                native.prepare_registry_block(block_env)
         # Same order as the fork's `apply_body`: beacon roots, then history.
         if self.fork.has_beacon_roots_address:
             self.fork.process_unchecked_system_transaction(
@@ -461,7 +479,11 @@ class T8N(Load):
                 block_env, block_output, fork_withdrawals
             )
 
-        if self.fork.has_compute_requests_hash:
+        if self.izar:
+            self.fork.process_general_purpose_requests(
+                block_env, block_output, activating=self.activating_izar
+            )
+        elif self.fork.has_compute_requests_hash:
             self.fork.process_general_purpose_requests(block_env, block_output)
 
         if self.fork.has_hash_block_access_list:
@@ -544,7 +566,10 @@ class T8N(Load):
         # `self.alloc` is a structural copy taken in `__init__`, so the
         # diff never reaches the caller.
         diff = self.fork.extract_block_diff(self._block_state)
-        self.alloc.apply_diff(diff)
+        if not (
+            self.native_registry and self.result.block_exception is not None
+        ):
+            self.alloc.apply_diff(diff)
 
         return TransitionToolOutput(
             alloc=MaterializedAlloc(

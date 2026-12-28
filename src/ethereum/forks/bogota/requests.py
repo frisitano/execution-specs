@@ -39,7 +39,7 @@ processed.
 """
 
 from hashlib import sha256
-from typing import List
+from typing import Iterator, List
 
 from ethereum_types.bytes import Bytes
 from ethereum_types.numeric import Uint, ulen
@@ -48,7 +48,7 @@ from ethereum.exceptions import InvalidBlock
 from ethereum.merkle_patricia_trie import trie_get
 from ethereum.utils.hexadecimal import hex_to_bytes32
 
-from .blocks import FrameTransactionReceipt, decode_receipt
+from .blocks import FrameTransactionReceipt, Log, decode_receipt
 from .utils.hexadecimal import hex_to_address
 from .vm import BlockOutput
 
@@ -314,30 +314,29 @@ def parse_deposit_requests(block_output: BlockOutput) -> Bytes:
     [dt]: ref:ethereum.forks.bogota.requests.DEPOSIT_REQUEST_TYPE
     """
     deposit_requests: Bytes = b""
+    for log in iter_receipt_logs(block_output):
+        if (
+            log.address == DEPOSIT_CONTRACT_ADDRESS
+            and log.topics
+            and log.topics[0] == DEPOSIT_EVENT_SIGNATURE_HASH
+        ):
+            deposit_requests += extract_deposit_data(log.data)
+    return deposit_requests
+
+
+def iter_receipt_logs(block_output: BlockOutput) -> Iterator[Log]:
+    """
+    Yield receipt logs in transaction, frame, and log order.
+    """
     for key in block_output.receipt_keys:
         receipt = trie_get(block_output.receipts_trie, key)
         assert receipt is not None
         decoded_receipt = decode_receipt(receipt)
         if isinstance(decoded_receipt, FrameTransactionReceipt):
-            # A frame transaction's logs are its frames' logs, in
-            # frame order.
-            logs = tuple(
-                log
-                for frame_receipt in decoded_receipt.frame_receipts
-                for log in frame_receipt.logs
-            )
+            for frame_receipt in decoded_receipt.frame_receipts:
+                yield from frame_receipt.logs
         else:
-            logs = decoded_receipt.logs
-        for log in logs:
-            if log.address == DEPOSIT_CONTRACT_ADDRESS:
-                if (
-                    len(log.topics) > 0
-                    and log.topics[0] == DEPOSIT_EVENT_SIGNATURE_HASH
-                ):
-                    request = extract_deposit_data(log.data)
-                    deposit_requests += request
-
-    return deposit_requests
+            yield from decoded_receipt.logs
 
 
 def compute_requests_hash(requests: List[Bytes]) -> Bytes:

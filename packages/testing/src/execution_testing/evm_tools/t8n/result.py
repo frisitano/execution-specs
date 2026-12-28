@@ -126,7 +126,11 @@ def build_result(
     # Function-scoped: see import-cycle note in ``get_receipts_from_output``.
     from execution_testing.client_clis.cli_types import Result as TestingResult
 
-    diff = t8n.fork.extract_block_diff(t8n._block_state)
+    diff = (
+        BlockDiff()
+        if t8n.native_registry and block_exception is not None
+        else t8n.fork.extract_block_diff(t8n._block_state)
+    )
     try:
         state_root = t8n.alloc.compute_state_root(diff)
     except InvalidBlock as e:

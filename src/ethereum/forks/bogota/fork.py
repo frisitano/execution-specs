@@ -12,11 +12,11 @@ Entry point for the Ethereum specification.
 """
 
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import List, Optional, Tuple, final
 
 from ethereum_rlp import rlp
 from ethereum_types.bytes import Bytes, Bytes0
-from ethereum_types.frozen import slotted_freezable
 from ethereum_types.numeric import U64, U256, Uint, ulen
 
 from ethereum.crypto.hash import Hash32, keccak256
@@ -31,7 +31,7 @@ from ethereum.merkle_patricia_trie import root, trie_set
 from ethereum.state import EMPTY_CODE_HASH, Address, BlockDiff
 from ethereum.state_mpt import State, apply_changes_to_state
 
-from . import vm
+from . import registry_deposit, vm
 from .block_access_lists import (
     BlockAccessListBuilder,
     build_block_access_list,
@@ -48,19 +48,21 @@ from .requests import (
     BUILDER_EXIT_REQUEST_TYPE,
     BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
     CONSOLIDATION_REQUEST_TYPE,
-    DEPOSIT_REQUEST_TYPE,
     VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
     WITHDRAWAL_REQUEST_TYPE,
     compute_requests_hash,
     parse_deposit_requests,
 )
+from .requests import DEPOSIT_REQUEST_TYPE as LEGACY_DEPOSIT_REQUEST_TYPE
 from .state_tracker import (
     BlockState,
     TransactionState,
     create_ether,
     extract_block_diff,
     get_account,
+    get_account_optional,
     get_code,
+    get_storage,
     incorporate_tx_into_block,
     increment_nonce,
     set_account_balance,
@@ -145,8 +147,7 @@ MAX_RLP_BLOCK_SIZE = MAX_BLOCK_SIZE - SAFETY_MARGIN
 
 
 @final
-@slotted_freezable
-@dataclass
+@dataclass(frozen=True, slots=True)
 class ChainContext:
     """
     Chain context needed for block execution.
@@ -840,6 +841,7 @@ def apply_body(
 
     """
     block_output = vm.BlockOutput()
+    prepare_registry_block(block_env)
 
     process_unchecked_system_transaction(
         block_env=block_env,
@@ -897,10 +899,12 @@ def process_general_purpose_requests(
 
     """
     # Requests are to be in ascending order of request type
-    deposit_requests = parse_deposit_requests(block_output)
     requests_from_execution = block_output.requests
-    if len(deposit_requests) > 0:
-        requests_from_execution.append(DEPOSIT_REQUEST_TYPE + deposit_requests)
+    deposit_requests = parse_deposit_requests(block_output)
+    if deposit_requests:
+        requests_from_execution.append(
+            LEGACY_DEPOSIT_REQUEST_TYPE + deposit_requests
+        )
 
     system_withdrawal_tx_output = process_checked_system_transaction(
         block_env=block_env,
@@ -924,6 +928,9 @@ def process_general_purpose_requests(
             CONSOLIDATION_REQUEST_TYPE
             + system_consolidation_tx_output.return_data
         )
+
+    validator_registrations = dequeue_validator_registrations(block_env)
+    cover_validator_registrations(block_env, validator_registrations)
 
     system_builder_deposit_tx_output = process_checked_system_transaction(
         block_env=block_env,
@@ -949,18 +956,9 @@ def process_general_purpose_requests(
             + system_builder_exit_tx_output.return_data
         )
 
-    system_validator_pq_registration_tx_output = (
-        process_checked_system_transaction(
-            block_env=block_env,
-            target_address=VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS,
-            data=b"",
-        )
-    )
-
-    if len(system_validator_pq_registration_tx_output.return_data) > 0:
+    if validator_registrations:
         requests_from_execution.append(
-            VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE
-            + system_validator_pq_registration_tx_output.return_data
+            VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE + validator_registrations
         )
 
     system_builder_pq_registration_tx_output = (
@@ -971,11 +969,146 @@ def process_general_purpose_requests(
         )
     )
 
+    cover_builder_registrations(
+        block_env, system_builder_pq_registration_tx_output.return_data
+    )
+
     if len(system_builder_pq_registration_tx_output.return_data) > 0:
         requests_from_execution.append(
             BUILDER_PQ_REGISTRATION_REQUEST_TYPE
             + system_builder_pq_registration_tx_output.return_data
         )
+
+    require_deposit_absent(block_env)
+
+
+def prepare_registry_block(block_env: vm.BlockEnvironment) -> None:
+    """
+    Check the registry deployment and SYSTEM grant in parent state.
+    """
+    verify_registry_deployments(block_env)
+    require_deposit_absent(block_env)
+    grant_slot = keccak256(
+        SYSTEM_ADDRESS.rjust(32, b"\x00") + (1).to_bytes(32, "big")
+    )
+    if (
+        get_storage(
+            TransactionState(parent=block_env.state),
+            registry_deposit.REGISTRY_ADDRESS,
+            grant_slot,
+        )
+        != 1
+    ):
+        raise InvalidBlock("Missing pre-Bogota registry SYSTEM grant")
+
+
+def dequeue_validator_registrations(block_env: vm.BlockEnvironment) -> Bytes:
+    """
+    Dequeue validator registrations through the existing checked system call.
+    """
+    return process_checked_system_transaction(
+        block_env, VALIDATOR_PQ_REGISTRATION_REQUEST_PREDEPLOY_ADDRESS, b""
+    ).return_data
+
+
+def require_deposit_absent(block_env: vm.BlockEnvironment) -> None:
+    """
+    Require the post-Bogota fixture address to remain vacant in coverage.
+    """
+    state = TransactionState(parent=block_env.state)
+    if (
+        get_account_optional(state, registry_deposit.DEPOSIT_ADDRESS)
+        is not None
+    ):
+        raise InvalidBlock("Deposit fixture must be absent in Bogota")
+
+
+def verify_registry_deployments(block_env: vm.BlockEnvironment) -> None:
+    """
+    Require the reviewed fixture code before executing the block.
+    """
+    state = TransactionState(parent=block_env.state)
+    for address, expected_hash in registry_deposit.RUNTIME_HASHES:
+        code = get_code(state, get_account(state, address).code_hash)
+        if sha256(code).digest() != expected_hash:
+            raise InvalidBlock("Unexpected registry fixture deployment")
+
+
+def checked_empty_call(
+    block_env: vm.BlockEnvironment, address: Address, data: Bytes
+) -> None:
+    """
+    Require an empty result from a checked state-changing system call.
+    """
+    result = process_checked_system_transaction(block_env, address, data)
+    if result.return_data:
+        raise InvalidBlock("Unexpected system call return data")
+
+
+def cover_validator_registrations(
+    block_env: vm.BlockEnvironment, records: Bytes
+) -> None:
+    """
+    Record canonical validator keys in dequeue order, excluding consolidations.
+    """
+    width = registry_deposit.VALIDATOR_RECORD_SIZE
+    if len(records) % width or (
+        len(records) // width > registry_deposit.MAX_VALIDATOR_REGISTRATIONS
+    ):
+        raise InvalidBlock("Malformed validator registration batch")
+
+    for start in range(0, len(records), width):
+        offset = start + registry_deposit.VALIDATOR_PQ_DATA_OFFSET
+        if records[offset : offset + 32] != bytes(32):
+            # This fork already queues the native parameter-first encoding.
+            occupy_registry_key(
+                block_env,
+                registry_deposit.VALIDATOR_OCCUPANCY_DOMAIN,
+                records[offset : offset + 40],
+            )
+
+
+def cover_builder_registrations(
+    block_env: vm.BlockEnvironment, records: Bytes
+) -> None:
+    """
+    Record canonical builder keys in dequeue order under their own domain.
+    """
+    width = registry_deposit.BUILDER_RECORD_SIZE
+    if len(records) % width or (
+        len(records) // width > registry_deposit.MAX_BUILDER_REGISTRATIONS
+    ):
+        raise InvalidBlock("Malformed builder registration batch")
+
+    for start in range(0, len(records), width):
+        offset = start + registry_deposit.BUILDER_PQ_DATA_OFFSET
+        occupy_registry_key(
+            block_env,
+            registry_deposit.BUILDER_OCCUPANCY_DOMAIN,
+            records[offset : offset + 40],
+        )
+
+
+def occupy_registry_key(
+    block_env: vm.BlockEnvironment, domain: Bytes, key: Bytes
+) -> None:
+    """
+    Occupy an unused or occupied key while preserving pending commitments.
+    """
+    application_key = keccak256(keccak256(domain) + key)
+    result = process_checked_system_transaction(
+        block_env,
+        registry_deposit.REGISTRY_ADDRESS,
+        registry_deposit.GET_VALUE + application_key,
+    )
+    occupied = (1).to_bytes(32, "big")
+    if result.return_data not in (bytes(32), occupied):
+        raise InvalidBlock("Unexpected prior registry occupancy word")
+    checked_empty_call(
+        block_env,
+        registry_deposit.REGISTRY_ADDRESS,
+        registry_deposit.SET_VALUE + application_key + occupied,
+    )
 
 
 def update_sender_state(
