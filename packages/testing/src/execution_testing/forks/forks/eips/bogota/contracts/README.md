@@ -106,3 +106,70 @@ Each entry is generated deterministically from `ethereum/lean-xmss` `v0.2`
 
 Rejected cryptographic vectors are left out: `ethereum/lean-xmss` and `sys-asm`
 already test the full verifier rejection matrix.
+
+## Draft EIP-8394 registry-backed deposit runtime
+
+The top-up methods share capacity with deposits in their role. Validator
+and builder top-up logs use tags 0x09 and 0x0a and contain an XMSS public
+key and a little-endian Gwei amount.
+
+The [EIP-8394 draft](https://github.com/ethereum/EIPs/pull/12968)
+defines the request encodings. The fixture decodes the runtime built by
+[sys-asm PR #67](https://github.com/ethereum/sys-asm/pull/67) at
+`bfc4d0fad901027ef829bdcd86a3a2c6a1305571`.
+
+- `eip8394_deposit_registry.bin` from `bytecode/deposit/main.hex` (2700 bytes),
+  SHA-256 `077080ea6689a16650490d6d96f38cc70c8fd7858fdddc0b1a8a34577b96e4f0`.
+
+The fixtures retain the verifier address embedded in sys-asm #67, which
+differs from the EIP-8483 predeploy address above. The deposit hook tests
+exercise admission and reset without invoking the verifier. The runtime
+license is in `eip8394-deposit-LICENSE`.
+
+### Deposit signing fixtures
+
+`eip8394_deposit_proofs.json` copies the current local `system-contracts`
+`tests/fixtures/izar_deposit_vectors.json` with fresh test keys and the
+Izar `v1` signing labels. The integration test
+installs the EIP-8483 verifier runtime at the legacy address embedded
+in this deposit runtime, inherited from sys-asm #67. This address alias is
+limited to the test fixture.
+
+## Draft System Registry runtime
+
+The [System Registry draft](https://github.com/ethereum/EIPs/pull/13053)
+defines a standalone predeploy used by the deposit contract.
+`system_registry.bin` (191 bytes) decodes
+`bytecode/registry/main.hex` from
+[sys-asm PR #67](https://github.com/ethereum/sys-asm/pull/67) at
+`bfc4d0fad901027ef829bdcd86a3a2c6a1305571`.
+Its SHA-256 is `6ef0d8bff59875a6983eed5a9c416af6eff94a96ab1ce0e721581bfdb505a9b5`.
+The upstream license is in `system-registry-LICENSE`.
+
+The Bogota registry installer allocates the runtime in the fork
+pre-state, seeds the initial SYSTEM grant, and installs the initial
+application values. The allocation adds no BAL entries.
+
+For EIP-8394, the deposit spec derives the occupied values from the
+validator and builder keys in the finalized post-dequeue snapshot.
+The integration fixture uses `0x8395` as the registry address and
+grants writer access to the deposit contract separately.
+
+### Experimental Merkle-authenticated registry backfill
+
+`registry_backfill.bin` (1544 bytes) is the deployed runtime from
+`RegistryBackfill.sol`. Build with Solidity 0.8.34, EVM version Prague,
+optimizer enabled with 200 runs, no bytecode hash and no CBOR metadata.
+SHA-256 `7cd246350e36dbba30b2b8e2d4054b7349275862a020ea94fd82fa79685de231`.
+
+The pre-state seeds the registry address, snapshot root and batch count
+in slots 0, 1 and 2. Slot 3 tracks the next batch. Each entry is a role
+byte (0 for validator, 1 for builder) followed by a 40-byte public key.
+A leaf hashes byte 0, the big-endian uint64 batch index and the packed
+entries. An internal node hashes byte 1 followed by its left and right
+child hashes. Pad the leaf level to a power of two with zero hashes.
+
+One required system call applies up to 1,024 entries. The test allocates
+the migrator and grants it registry write permission. The migration
+snapshot source, fork scheduling, installation and final deposit
+activation remain fork-integration inputs.
