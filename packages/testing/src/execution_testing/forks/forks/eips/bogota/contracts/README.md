@@ -155,21 +155,22 @@ validator and builder keys in the finalized post-dequeue snapshot.
 The integration fixture uses `0x8395` as the registry address and
 grants writer access to the deposit contract separately.
 
-### Experimental Merkle-authenticated registry backfill
+### Registry backfill
 
-`registry_backfill.bin` (1544 bytes) is the deployed runtime from
+`registry_backfill.bin` (603 bytes) is the deployed runtime from
 `RegistryBackfill.sol`. Build with Solidity 0.8.34, EVM version Prague,
 optimizer enabled with 200 runs, no bytecode hash and no CBOR metadata.
-SHA-256 `7cd246350e36dbba30b2b8e2d4054b7349275862a020ea94fd82fa79685de231`.
+SHA-256 `43e02767762b4552f74c4a9aaf33d9747268f77cd81a82ea1da4796216d31c04`.
 
-The pre-state seeds the registry address, snapshot root and batch count
-in slots 0, 1 and 2. Slot 3 tracks the next batch. Each entry is a role
-byte (0 for validator, 1 for builder) followed by a 40-byte public key.
-A leaf hashes byte 0, the big-endian uint64 batch index and the packed
-entries. An internal node hashes byte 1 followed by its left and right
-child hashes. Pad the leaf level to a power of two with zero hashes.
+The calldata of a call is the concatenated entries, without a selector.
+Each entry is a role byte (0 for validator, 1 for builder) followed by a
+40-byte public key. Only the system address may call. The contract writes
+the occupancy value of each key to the registry at `0x8395` and adds the
+number of entries to slot 0.
 
-One required system call applies up to 1,024 entries. The test allocates
-the migrator and grants it registry write permission. The migration
-snapshot source, fork scheduling, installation and final deposit
-activation remain fork-integration inputs.
+`process_registry_backfill` makes one call per block with the next
+`BACKFILL_ENTRIES_PER_BLOCK` entries of `BACKFILL_ENTRIES`, grants the
+contract registry write access before the first call and revokes it after
+the last. The contract address `0x8591`, the list of each network and the
+activation of the deposit contract after the last call remain
+fork-integration inputs.

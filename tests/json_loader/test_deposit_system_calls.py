@@ -1,6 +1,7 @@
 """Check the draft deposit allocation and system call framing."""
 
 import json
+from typing import Any
 
 import pytest
 from ethereum_types.bytes import Bytes32
@@ -13,6 +14,7 @@ from execution_testing.forks.bytecode import (
 
 from ethereum.crypto.hash import keccak256
 from ethereum.exceptions import InvalidBlock
+from ethereum.forks.bogota import fork
 from ethereum.forks.bogota.block_access_lists import (
     BlockAccessListBuilder,
     build_block_access_list,
@@ -27,15 +29,18 @@ from ethereum.forks.bogota.deposits import (
 from ethereum.forks.bogota.fork import (
     SYSTEM_ADDRESS,
     process_checked_system_transaction,
+    process_registry_backfill,
 )
 from ethereum.forks.bogota.fork_types import ExecutionGas, StateGas
 from ethereum.forks.bogota.registry_backfill import (
-    BACKFILL_BATCH_SIZE,
-    apply_registry_backfill_batch,
+    BACKFILL_CONTRACT_ADDRESS,
+    BACKFILL_COUNT_SLOT,
+    BACKFILL_ENTRIES_PER_BLOCK,
 )
 from ethereum.forks.bogota.state_tracker import (
     BlockState,
     TransactionState,
+    extract_block_diff,
     get_account,
     get_code,
     get_storage,
@@ -375,28 +380,8 @@ def test_signed_deposits_and_registry_admission(
         assert int.from_bytes(output.return_data, "big") == 62
 
 
-@pytest.mark.parametrize("malformed_final_batch", [False, True])
-def test_authenticated_registry_backfill(
-    pre_state: State, block_env: BlockEnvironment, malformed_final_batch: bool
-) -> None:
-    """Authenticate padded batches and exercise atomic rollback in the EVM."""
-    migrator = Address(bytes.fromhex("00" * 18 + "8591"))
-    validator_keys = [
-        i.to_bytes(40, "big") for i in range(BACKFILL_BATCH_SIZE)
-    ]
-    builder_key = bytes(range(40))
-    first = b"".join(b"\x00" + key for key in validator_keys)
-    second = b"".join(b"\x01" + key for key in validator_keys)
-    last = b"\x01" + builder_key
-    if malformed_final_batch:
-        last += b"\x02" + builder_key
-    first_leaf = keccak256(b"\x00" + (0).to_bytes(8) + first)
-    second_leaf = keccak256(b"\x00" + (1).to_bytes(8) + second)
-    last_leaf = keccak256(b"\x00" + (2).to_bytes(8) + last)
-    left = keccak256(b"\x01" + first_leaf + second_leaf)
-    right = keccak256(b"\x01" + last_leaf + ZERO)
-    root = keccak256(b"\x01" + left + right)
-
+def _install_backfill(pre_state: State, block_env: BlockEnvironment) -> None:
+    """Install the registry and the backfill contract."""
     install_system_registry(
         pre_state,
         REGISTRY,
@@ -406,80 +391,132 @@ def test_authenticated_registry_backfill(
     tx_state = TransactionState(parent=block_env.state)
     set_code(
         tx_state,
-        migrator,
+        BACKFILL_CONTRACT_ADDRESS,
         load_contract_bytecode(CONTRACTS, "registry_backfill.bin"),
     )
-    for slot, value in enumerate(
-        (int.from_bytes(REGISTRY, "big"), int.from_bytes(root, "big"), 3)
-    ):
-        set_storage(
-            tx_state, migrator, Bytes32(slot.to_bytes(32)), U256(value)
-        )
     incorporate_tx_into_block(tx_state, block_env.block_access_list_builder)
 
-    authority_selector = keccak256(b"setAuthority(address,bool)")[:4]
 
-    def authorize(writer: Address, allowed: bool) -> None:
-        calldata = (
-            authority_selector
-            + writer.rjust(32, b"\0")
-            + int(allowed).to_bytes(32)
-        )
-        process_checked_system_transaction(block_env, REGISTRY, calldata)
-
-    def batch_call(entries: bytes, proof: tuple[Bytes32, ...]) -> bytes:
-        selector = keccak256(b"migrate(bytes,bytes32[])")[:4]
-        padded_entries = entries.ljust((len(entries) + 31) // 32 * 32, b"\0")
-        entry_tail = len(entries).to_bytes(32) + padded_entries
-        return (
-            selector
-            + (64).to_bytes(32)
-            + (64 + len(entry_tail)).to_bytes(32)
-            + entry_tail
-            + len(proof).to_bytes(32)
-            + b"".join(proof)
-        )
-
-    first_call = batch_call(first, (second_leaf, right))
-    second_call = batch_call(second, (first_leaf, right))
-    last_call = batch_call(last, (ZERO, left))
-    with pytest.raises(InvalidBlock, match="call failed"):
-        apply_registry_backfill_batch(block_env, migrator, first_call)
-
-    authorize(migrator, True)
-    cursor_slot = Bytes32((3).to_bytes(32))
-    with pytest.raises(InvalidBlock, match="call failed"):
-        apply_registry_backfill_batch(
-            block_env, migrator, batch_call(first, (ZERO, right))
-        )
+def _backfill_count(block_env: BlockEnvironment) -> int:
+    """Return the number of entries the backfill contract has recorded."""
     state = TransactionState(parent=block_env.state)
-    assert get_storage(state, migrator, cursor_slot) == 0
+    return int(
+        get_storage(state, BACKFILL_CONTRACT_ADDRESS, BACKFILL_COUNT_SLOT)
+    )
 
-    apply_registry_backfill_batch(block_env, migrator, first_call)
+
+def _record_system_calls(monkeypatch: pytest.MonkeyPatch) -> list[Address]:
+    """Return a list that collects the target of each system call."""
+    targets: list[Address] = []
+
+    def record(**kwargs: Any) -> TransactionOutput:
+        targets.append(kwargs["target_address"])
+        return process_checked_system_transaction(**kwargs)
+
+    monkeypatch.setattr(fork, "process_checked_system_transaction", record)
+    return targets
+
+
+@pytest.mark.parametrize("entry_count", [1, 1024, 1025, 2048])
+def test_registry_backfill(
+    pre_state: State,
+    block_env: BlockEnvironment,
+    monkeypatch: pytest.MonkeyPatch,
+    entry_count: int,
+) -> None:
+    """Record the list in batches, with write access only meanwhile."""
+    validator_keys = [i.to_bytes(40) for i in range(entry_count - 1)]
+    builder_key = bytes(range(40))
+    entries = tuple(b"\x00" + key for key in validator_keys) + (
+        b"\x01" + builder_key,
+    )
+    monkeypatch.setattr(fork, "BACKFILL_ENTRIES", entries)
+    _install_backfill(pre_state, block_env)
+    targets = _record_system_calls(monkeypatch)
+
+    batch = int(BACKFILL_ENTRIES_PER_BLOCK)
+    for recorded in range(0, entry_count, batch):
+        assert _backfill_count(block_env) == recorded
+        process_registry_backfill(block_env)
+    assert _backfill_count(block_env) == entry_count
+    blocks = len(range(0, entry_count, batch))
+    assert targets == [
+        REGISTRY,
+        *[BACKFILL_CONTRACT_ADDRESS] * blocks,
+        REGISTRY,
+    ]
+
     state = TransactionState(parent=block_env.state)
-    assert get_storage(state, migrator, cursor_slot) == 1
-    with pytest.raises(InvalidBlock, match="call failed"):
-        apply_registry_backfill_batch(block_env, migrator, first_call)
+    authority = keccak256(
+        BACKFILL_CONTRACT_ADDRESS.rjust(32, b"\0") + (1).to_bytes(32)
+    )
+    assert get_storage(state, REGISTRY, authority) == 0
+    for key in deposit_registry_values(validator_keys, (builder_key,)):
+        assert get_storage(state, REGISTRY, keccak256(key + ZERO)) == 1
+    bal = build_block_access_list(
+        block_env.block_access_list_builder, block_env.state
+    )
+    for account in bal:
+        for slot in account.storage_changes:
+            assert [c.block_access_index for c in slot.changes] == [0]
 
-    apply_registry_backfill_batch(block_env, migrator, second_call)
-    if malformed_final_batch:
-        with pytest.raises(InvalidBlock, match="call failed"):
-            apply_registry_backfill_batch(block_env, migrator, last_call)
-        state = TransactionState(parent=block_env.state)
-        assert get_storage(state, migrator, cursor_slot) == 2
-        (builder_slot,) = deposit_registry_values((), (builder_key,))
-        assert (
-            get_storage(state, REGISTRY, keccak256(builder_slot + ZERO)) == 0
-        )
-        return
+    process_registry_backfill(block_env)
+    assert len(targets) == blocks + 2
 
-    apply_registry_backfill_batch(block_env, migrator, last_call)
-    state = TransactionState(parent=block_env.state)
-    assert get_storage(state, migrator, cursor_slot) == 3
-    builder_keys = [*validator_keys, builder_key]
-    for key in deposit_registry_values(validator_keys, builder_keys):
-        registry_slot = keccak256(key + ZERO)
-        assert get_storage(state, REGISTRY, registry_slot) == 1
+
+def test_registry_backfill_empty_list(block_env: BlockEnvironment) -> None:
+    """Make no call and no state access when there is nothing to record."""
+    process_registry_backfill(block_env)
+    assert extract_block_diff(block_env.state) == BlockDiff()
+    assert not build_block_access_list(
+        block_env.block_access_list_builder, block_env.state
+    )
+
+
+def test_registry_backfill_in_block(
+    pre_state: State,
+    block_env: BlockEnvironment,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run the backfill after the other start-of-block system calls."""
+    monkeypatch.setattr(fork, "BACKFILL_ENTRIES", (b"\x00" + bytes(40),))
+    _install_backfill(pre_state, block_env)
+    targets = _record_system_calls(monkeypatch)
+    with pytest.raises(InvalidBlock):
+        fork.apply_body(block_env, (), ())
+    assert targets[:3] == [REGISTRY, BACKFILL_CONTRACT_ADDRESS, REGISTRY]
+    assert _backfill_count(block_env) == 1
+
+
+def test_registry_backfill_requires_contract(
+    pre_state: State,
+    block_env: BlockEnvironment,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject the block when the backfill contract has no code."""
+    monkeypatch.setattr(fork, "BACKFILL_ENTRIES", (b"\x00" + bytes(40),))
+    install_system_registry(
+        pre_state,
+        REGISTRY,
+        load_contract_bytecode(CONTRACTS, "system_registry.bin"),
+        {},
+    )
+    with pytest.raises(InvalidBlock, match="does not contain code"):
+        process_registry_backfill(block_env)
+
+
+@pytest.mark.parametrize("entry", [b"\x02" + bytes(40), b"\x00" + bytes(39)])
+def test_registry_backfill_rejects_malformed_entry(
+    pre_state: State,
+    block_env: BlockEnvironment,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: bytes,
+) -> None:
+    """Reject the block and record nothing of a batch with a bad entry."""
+    monkeypatch.setattr(
+        fork, "BACKFILL_ENTRIES", (b"\x00" + bytes(range(40)), entry)
+    )
+    _install_backfill(pre_state, block_env)
     with pytest.raises(InvalidBlock, match="call failed"):
-        apply_registry_backfill_batch(block_env, migrator, last_call)
-    authorize(migrator, False)
+        process_registry_backfill(block_env)
+    assert _backfill_count(block_env) == 0
