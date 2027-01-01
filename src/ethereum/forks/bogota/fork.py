@@ -43,6 +43,14 @@ from .bloom import logs_bloom
 from .exceptions import WrongChainIdError
 from .fork_types import Authorization, BlockAccessIndex, ExecutionGas, StateGas
 from .frame_processing import process_frame_transaction
+from .registry_backfill import (
+    BACKFILL_CONTRACT_ADDRESS,
+    BACKFILL_COUNT_SLOT,
+    BACKFILL_ENTRIES,
+    BACKFILL_ENTRIES_PER_BLOCK,
+    SET_AUTHORITY_SELECTOR,
+    SYSTEM_REGISTRY_ADDRESS,
+)
 from .requests import (
     BUILDER_DEPOSIT_REQUEST_TYPE,
     BUILDER_EXIT_REQUEST_TYPE,
@@ -62,6 +70,7 @@ from .state_tracker import (
     extract_block_diff,
     get_account,
     get_code,
+    get_storage,
     incorporate_tx_into_block,
     increment_nonce,
     set_account_balance,
@@ -816,6 +825,52 @@ def process_unchecked_system_transaction(
     return system_tx_output
 
 
+def process_registry_backfill(block_env: vm.BlockEnvironment) -> None:
+    """
+    Record the next entries of [`BACKFILL_ENTRIES`][e] in the System Registry.
+
+    The backfill contract counts the entries it has recorded, which is
+    where the next ones start. It holds write access to the registry from
+    its first call to its last.
+
+    [e]: ref:ethereum.forks.bogota.registry_backfill.BACKFILL_ENTRIES
+    """
+    untracked_state = TransactionState(parent=block_env.state)
+    count = Uint(
+        get_storage(
+            untracked_state, BACKFILL_CONTRACT_ADDRESS, BACKFILL_COUNT_SLOT
+        )
+    )
+    entries = BACKFILL_ENTRIES[count : count + BACKFILL_ENTRIES_PER_BLOCK]
+    if len(entries) == 0:
+        return
+
+    set_authority = SET_AUTHORITY_SELECTOR + BACKFILL_CONTRACT_ADDRESS.rjust(
+        32, b"\0"
+    )
+
+    if count == Uint(0):
+        process_checked_system_transaction(
+            block_env=block_env,
+            target_address=SYSTEM_REGISTRY_ADDRESS,
+            data=set_authority + Uint(1).to_be_bytes32(),
+        )
+
+    process_checked_system_transaction(
+        block_env=block_env,
+        target_address=BACKFILL_CONTRACT_ADDRESS,
+        data=b"".join(entries),
+        max_storage_writes=BACKFILL_ENTRIES_PER_BLOCK + Uint(1),
+    )
+
+    if count + ulen(entries) == ulen(BACKFILL_ENTRIES):
+        process_checked_system_transaction(
+            block_env=block_env,
+            target_address=SYSTEM_REGISTRY_ADDRESS,
+            data=set_authority + Uint(0).to_be_bytes32(),
+        )
+
+
 def apply_body(
     block_env: vm.BlockEnvironment,
     transactions: Tuple[LegacyTransaction | Bytes, ...],
@@ -859,6 +914,8 @@ def apply_body(
         target_address=HISTORY_STORAGE_ADDRESS,
         data=block_env.block_hashes[-1],  # The parent hash
     )
+
+    process_registry_backfill(block_env)
 
     for i, tx in enumerate(map(decode_transaction, transactions)):
         process_transaction(block_env, block_output, tx, Uint(i))

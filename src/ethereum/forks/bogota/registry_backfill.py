@@ -1,32 +1,36 @@
-"""Execute a required System Registry migration batch."""
+"""
+Constants of the System Registry backfill.
 
-from ethereum_types.bytes import Bytes
+The backfill records the public keys that validators and builders
+registered before the post-quantum upgrade. The keys are a fixed list,
+[`BACKFILL_ENTRIES`][e], of which each block records the next
+[`BACKFILL_ENTRIES_PER_BLOCK`][pb] until the list is exhausted.
+
+[e]: ref:ethereum.forks.bogota.registry_backfill.BACKFILL_ENTRIES
+[pb]: ref:ethereum.forks.bogota.registry_backfill.BACKFILL_ENTRIES_PER_BLOCK
+"""
+
+from typing import Tuple
+
+from ethereum_types.bytes import Bytes, Bytes32
 from ethereum_types.numeric import Uint
 
-from ethereum.exceptions import InvalidBlock
-from ethereum.state import Address
+from ethereum.crypto.hash import keccak256
 
-from .fork import process_checked_system_transaction
-from .vm import BlockEnvironment
+from .utils.hexadecimal import hex_to_address
 
-BACKFILL_BATCH_SIZE = 1024
+SYSTEM_REGISTRY_ADDRESS = hex_to_address(
+    "0x0000000000000000000000000000000000008395"
+)
+BACKFILL_CONTRACT_ADDRESS = hex_to_address(
+    "0x0000000000000000000000000000000000008591"
+)
+BACKFILL_COUNT_SLOT = Bytes32(bytes(32))
+BACKFILL_ENTRIES_PER_BLOCK = Uint(1024)
+SET_AUTHORITY_SELECTOR = keccak256(b"setAuthority(address,bool)")[:4]
 
-
-def apply_registry_backfill_batch(
-    block_env: BlockEnvironment, migrator: Address, calldata: Bytes
-) -> None:
-    """
-    Apply a batch with a budget for registry writes and the cursor.
-
-    The fork supplies one batch and proof before processing user
-    transactions. The migrator authenticates the batch against its
-    pre-state commitment and applies the writes atomically.
-    """
-    output = process_checked_system_transaction(
-        block_env,
-        migrator,
-        calldata,
-        max_storage_writes=Uint(BACKFILL_BATCH_SIZE + 1),
-    )
-    if output.return_data or output.logs:
-        raise InvalidBlock("Unexpected registry migration system call output")
+BACKFILL_ENTRIES: Tuple[Bytes, ...] = ()
+"""
+Role byte followed by the public key, for each key to record. The list of a
+network is fixed once the post-quantum upgrade is finalized.
+"""

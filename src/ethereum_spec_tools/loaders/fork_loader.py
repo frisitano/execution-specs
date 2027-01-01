@@ -81,6 +81,16 @@ class ForkLoad:
         return self._module("fork").process_unchecked_system_transaction
 
     @property
+    def process_registry_backfill(self) -> Any:
+        """process_registry_backfill function of the given fork."""
+        return self._module("fork").process_registry_backfill
+
+    @property
+    def has_process_registry_backfill(self) -> bool:
+        """Check if the fork has a `process_registry_backfill` function."""
+        return hasattr(self._module("fork"), "process_registry_backfill")
+
+    @property
     def process_withdrawals(self) -> Any:
         """process_withdrawals function of the given fork."""
         return self._module("fork").process_withdrawals
